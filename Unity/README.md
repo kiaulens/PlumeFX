@@ -9,7 +9,9 @@ Unity **2019.4.18f1** project (the Unity version of KSP 1.12) with:
   together with `Source/PlumeFX.cs`.
 - `Assets/PlumeFX/Preview/PlumePreviewRunner.cs`: an offline preview that launches a rocket in a simple scene (a
   planet body, a launch pad, a sun with shadows, wind) with the real core and shader, and saves stills and video
-  frames. Started from `Assets/Editor/PlumePreviewMenu.cs`.
+  frames. Started from `Assets/Editor/PlumePreviewMenu.cs`. Its scene (pad, rocket, trajectory, camera views) is
+  `Assets/PlumeFX/Preview/PreviewScene.cs`, shared with the viewer.
+- `Assets/PlumeFX/Viewer/`: the interactive viewer (see below).
 
 Open the project once in Unity 2019.4.18f1 (or run any batch command below) to create the `Library` folder.
 
@@ -52,3 +54,22 @@ Environment variables for the scene:
 popping (spikes above 3x the median). `sheet.py [times] [views]` builds a contact sheet from the stills.
 
 The final look still needs a check in game, where Scatterer, TUFX and Deferred change light and colours.
+
+## Viewer
+
+An interactive version of the preview for tuning the look: the launch plays live, every value of
+`GameData/PlumeFX/Settings.cfg` has a slider (changes re-simulate the launch up to the current time), a reference photo
+from `References/` (repository root) shows beside or over the view, **Measure** renders the view with and without the
+smoke and reports what the smoke costs per frame, **Save** writes the values back into Settings.cfg (comments and
+layout stay). The scene (one or four boosters, the KSC pad with flame trenches, thrust, wind, sun) is set in the panel.
+
+```bash
+"C:/Program Files/Unity/Hub/Editor/2019.4.18f1/Editor/Unity.exe" -batchmode -quit -projectPath Unity -executeMethod BuildViewer.Build -logFile Unity/build_viewer.log
+```
+
+builds `Viewer/PlumeFX Viewer.exe` (repository root, not committed); `Assets/PlumeFX/Viewer/Viewer.unity` also runs in the
+editor's Play mode. Keys: Space play/pause, R restart, Tab next view, F free camera (right mouse button orbits, middle
+button pans, wheel zooms), H panel. Screenshots go to `Viewer/Screenshots`. For a scripted check:
+`"PlumeFX Viewer.exe" -view launch -time 8 -screenshot shot.png -measure` renders that moment, saves it and quits.
+The viewer shows the smoke without KSP's post-processing (TUFX), atmosphere (Scatterer) and lighting (Deferred), so
+the final colours and brightness still need a look in the game.

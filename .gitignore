@@ -20,3 +20,8 @@ Unity/*.log
 Thumbs.db
 desktop.ini
 __pycache__/
+# viewer build and the user's reference photos
+/Viewer/
+/References/*
+!/References/README.md
+Unity/build_viewer.log
