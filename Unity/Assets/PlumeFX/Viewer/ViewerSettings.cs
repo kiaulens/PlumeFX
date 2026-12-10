@@ -74,7 +74,7 @@ namespace PlumeFX
                 Match m = KeyLine.Match(l);
                 if (!m.Success || !m.Groups[3].Success) { last = null; continue; }
                 FieldInfo f = typeof(Cfg).GetField(m.Groups[2].Value, BindingFlags.Static | BindingFlags.Public);
-                if (f == null) { last = null; continue; }     // keys of the KSP side only (e.g. stockPadSmoke)
+                if (f == null) { last = null; continue; }     // keys of the KSP side only (e.g. stockSurfaceFX)
                 SettingEntry e = new SettingEntry();
                 e.key = f.Name;
                 e.field = f;

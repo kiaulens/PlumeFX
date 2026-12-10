@@ -56,7 +56,8 @@ such as the Space Shuttle's.
   at random for each launch.
 - The rocket stays visible: while it is low and the boosters burn, the jet keeps a clear zone around it.
 - After liftoff the cloud keeps growing for minutes, drifts with the surface wind and slowly thins out.
-- KSP's own trench smoke at the pad is switched off, and the ground cloud takes its place.
+- On the solid boosters, KSP's own ground effect (dust where the jet hits the ground, smoke from the flame trenches) is
+  switched off, and the ground cloud takes its place. Liquid engines keep theirs, also on the same rocket.
 
 **Rendering**
 - The smoke is lit by the sun with self-shadowing, multiple scattering, sky light and light bounced off the ground.

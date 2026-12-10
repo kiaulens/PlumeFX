@@ -17,7 +17,9 @@ namespace PlumeFX
 {
     internal static partial class Cfg
     {
-        public static bool stockPadSmoke = false;   // KSP's own smoke from the flame trenches (LaunchPadFX); off: our smoke streams out there
+        // KSP's own ground effect (ModuleSurfaceFX) of the solid boosters we draw: dust where the jet hits the ground and
+        // smoke from the pad's flame trenches. Off: our ground cloud replaces both. Liquid engines always keep theirs.
+        public static bool stockSurfaceFX = false;
 
         public static void Load()
         {
@@ -52,7 +54,8 @@ namespace PlumeFX
                 n.TryGetValue("groundDrift", ref groundDrift);
                 n.TryGetValue("columnFoot", ref columnFoot);
                 n.TryGetValue("columnCloudStyle", ref columnCloudStyle);
-                n.TryGetValue("stockPadSmoke", ref stockPadSmoke);
+                n.TryGetValue("stockPadSmoke", ref stockSurfaceFX);   // older name of the setting
+                n.TryGetValue("stockSurfaceFX", ref stockSurfaceFX);
                 n.TryGetValue("windShear", ref windShear);
                 n.TryGetValue("trailLife", ref trailLife);
                 n.TryGetValue("updateBudget", ref updateBudget);
@@ -103,6 +106,7 @@ namespace PlumeFX
         public float zExit;      // exit plane along the thrust direction, from the thrustTransform (m)
         public string src = "";
         public bool announced;
+        public bool stockFxOff;  // KSP's ground effect of this engine switched off (MuteSurfaceFX)
     }
 
     [KSPAddon(KSPAddon.Startup.Flight, false)]
@@ -196,8 +200,9 @@ namespace PlumeFX
             if (Cfg.debugLog && sys.plumes.Count > 0 && Time.time >= nextDbg) { nextDbg = Time.time + 1f; Cfg.Log("State: " + sys.DebugState() + " cam=" + (cam != null ? (cam.transform.position - av.transform.position).magnitude.ToString("F0") : "-")); }
         }
 
-        // Launch pad: switch off KSP's smoke from the flame trenches (LaunchPadFX, particles at the trench exits) and remember
-        // the exits - the ground cloud then streams out exactly there (KSC: to the north and south)
+        // Launch pad: remember the exits of the flame trenches (the emitters of KSP's trench smoke, LaunchPadFX) - the ground
+        // cloud streams out exactly there. KSP's trench smoke itself stays: the engines drive it through ModuleSurfaceFX, and
+        // only the boosters we draw are taken out of that (MuteSurfaceFX), so liquid engines keep their trench smoke.
         void ScanPads()
         {
             trenchL.Clear();
@@ -209,25 +214,34 @@ namespace PlumeFX
                 if (fx == null) continue;
                 ParticleSystem[] pss = padPsField != null ? padPsField.GetValue(fx) as ParticleSystem[] : null;
                 if (pss == null) pss = fx.GetComponentsInChildren<ParticleSystem>(true);
-                bool off = !Cfg.stockPadSmoke && Cfg.groundCloud;
-                if (off) fx.enabled = false;
                 foreach (ParticleSystem ps in pss)
-                {
-                    if (ps == null) continue;
-                    if (off)
-                    {
-                        ParticleSystem.EmissionModule em = ps.emission;
-                        em.enabled = false;
-                        if (ps.isPlaying) ps.Stop(true, ParticleSystemStopBehavior.StopEmittingAndClear);
-                    }
-                    trenchL.Add(body.transform.InverseTransformPoint(ps.transform.position));
-                }
+                    if (ps != null) trenchL.Add(body.transform.InverseTransformPoint(ps.transform.position));
             }
             if (trenchL.Count != padsAnnounced)
             {
                 padsAnnounced = trenchL.Count;
-                Cfg.Log("Launch pads: " + fxs.Length + " LaunchPadFX, " + trenchL.Count + " trench exits" + (!Cfg.stockPadSmoke && Cfg.groundCloud ? " (KSP trench smoke off)" : ""));
+                Cfg.Log("Launch pads: " + fxs.Length + " LaunchPadFX, " + trenchL.Count + " trench exits");
             }
+        }
+
+        // KSP's own ground effect of a booster we draw (ModuleSurfaceFX: dust where the jet hits the ground, smoke from the
+        // pad's flame trenches): our ground cloud takes its place. With fxMax = 0 the module switches its effect off itself
+        // (fxScale = 0, its effect source is removed). Only the module driven by this engine (thrustProviderModuleIndex).
+        static bool MuteSurfaceFX(ModuleEngines m)
+        {
+            Part p = m.part;
+            if (p == null || p.Modules == null) return false;
+            bool any = false;
+            List<ModuleSurfaceFX> fxs = p.FindModulesImplementing<ModuleSurfaceFX>();
+            for (int i = 0; i < fxs.Count; i++)
+            {
+                ModuleSurfaceFX fx = fxs[i];
+                int k = fx != null ? fx.thrustProviderModuleIndex : -1;
+                if (k < 0 || k >= p.Modules.Count || p.Modules[k] != m) continue;
+                fx.fxMax = 0f;
+                any = true;
+            }
+            return any;
         }
 
         void Scan()
@@ -251,6 +265,7 @@ namespace PlumeFX
                         e.type = Classifier.Classify(m.propellants);
                         int nt = Math.Max(1, m.thrustTransforms != null ? m.thrustTransforms.Count : 1);
                         NozzleGeometry(m, nt, out e.d, out e.zExit, out e.src);
+                        if (e.type == SmokeType.SRB && e.type.strength > 0f && Cfg.groundCloud && !Cfg.stockSurfaceFX) e.stockFxOff = MuteSurfaceFX(m);
                         engines[m] = e;
                     }
                 }
@@ -408,7 +423,7 @@ namespace PlumeFX
                 int nt = m.thrustTransforms.Count;
                 float tMax = Mathf.Max(1f, m.maxThrust / nt);
                 float thr = Mathf.Clamp01((m.finalThrust / nt) / tMax);
-                if (!e.announced) { e.announced = true; Cfg.Log("Engine " + m.part.partInfo.name + ": " + e.type.name + " nozzle " + e.d.ToString("F2") + " m (" + e.src + ", exit " + e.zExit.ToString("F2") + " m) x" + nt); }
+                if (!e.announced) { e.announced = true; Cfg.Log("Engine " + m.part.partInfo.name + ": " + e.type.name + " nozzle " + e.d.ToString("F2") + " m (" + e.src + ", exit " + e.zExit.ToString("F2") + " m) x" + nt + (e.stockFxOff ? ", KSP ground effect off" : "")); }
                 string key = m.vessel.id.ToString() + "/" + e.type.name;
                 Agg a;
                 if (!aggs.TryGetValue(key, out a)) { a = new Agg { type = e.type, v = m.vessel }; aggs[key] = a; }
