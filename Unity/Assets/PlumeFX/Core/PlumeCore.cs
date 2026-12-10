@@ -35,6 +35,8 @@ namespace PlumeFX
         public static float jetFlow = 25f;             // m/s per m of nozzle diameter: the pattern in the jet streams away from the nozzle
         public static float fire = 3f;                 // glow of the hot exhaust at the nozzle
         public static float glow = 1.0f;               // firelight of the flame on the smoke right around it
+        public static float flicker = 0.4f;            // the firelight and the flame flicker with the boiling exhaust (0 = steady)
+        public static float crevice = 0.3f;            // crevices between the small lumps darker (cauliflower; 0 = flat)
         public static float flameLength = 7f;          // x nozzle diameter (sea level, full thrust)
         public static float flameBoost = 14f;          // extra flame length on the ground (x nozzle diameter), decreases with altitude
         public static float fireBoost = 1.4f;          // extra brightness of the fire jet on the ground (decreases with altitude)
@@ -225,6 +227,7 @@ namespace PlumeFX
         // shared by all sections of the plume: noise pattern and density reference
         public bool noiseInit;
         public float noiseScale, extRef, jetScale, flameScaleR, flameScaleA;
+        public float flick = 1f;          // flicker of flame and firelight this frame
         public Vector3 noiseSeed, anchorL;
         public Vector3 jetPhase, flamePhase;   // flow in noise space (wrapping, no loss of precision)
         public float flowSpeed, flameSpeed;
@@ -380,7 +383,7 @@ namespace PlumeFX
         // near field: nodes from the column head to the nozzle (fraction of the jet length), density, billows, jet pattern
         static readonly float[] NX = { 0.6f, 0.25f, 0f };
         static readonly float[] ND = { 1.35f, 1.45f, 1.5f };
-        static readonly float[] NL = { 0.85f, 0.55f, 0.2f };
+        static readonly float[] NL = { 0.9f, 0.75f, 0.5f };   // lumpy right from the nozzle (the exhaust in the photos boils from the exit plane on)
         static readonly float[] NJ = { 0.75f, 1f, 1f };
 
         public PlumeSystem(Shader shader, Shader composite, ComputeShader voxel, Texture3D noise, Mesh cubeMesh)
@@ -433,6 +436,7 @@ namespace PlumeFX
             Shader.SetGlobalFloat("_Boil", Cfg.boil);
             Shader.SetGlobalFloat("_Erosion", 0.48f);
             Shader.SetGlobalFloat("_NoiseMean", NoiseMean);
+            Shader.SetGlobalFloat("_Crevice", Mathf.Clamp01(Cfg.crevice));
             if (voxelCS == null) return;
             voxelCS.SetFloat(Pid._Boil, Cfg.boil);
             voxelCS.SetFloat(Pid._Erosion, 0.48f);
@@ -1118,9 +1122,18 @@ namespace PlumeFX
 
         // blazing fire jet on the ground: right behind the nozzle the smoke is thin (the jet is visible), it only gets dense
         // further back (nx = fraction of the jet length from the nozzle)
+        // the firelight and the flame flicker with the boiling exhaust: smooth random signals at about 4, 9 and 16 Hz
+        static float Flicker(float t, float seed)
+        {
+            float a = Mathf.PerlinNoise(t * 4.3f, seed) - 0.5f;
+            float b = Mathf.PerlinNoise(t * 9.1f + 17.3f, seed * 1.7f + 3.1f) - 0.5f;
+            float c = Mathf.PerlinNoise(t * 15.7f + 41.1f, seed * 0.6f + 7.7f) - 0.5f;
+            return Mathf.Max(0.25f, 1f + Cfg.flicker * 1.6f * (a + 0.6f * b + 0.35f * c));
+        }
+
         static float JetThin(float nx, float boostI)
         {
-            return 1f - boostI * 0.8f * Mathf.Clamp01(1f - nx / 0.7f);
+            return 1f - boostI * 0.5f * Mathf.Clamp01(1f - nx / 0.7f);   // the glowing exhaust stays dense enough to show its lumps
         }
 
         static void SetJetPt(Pt q, Vector3 pos, float r, float dens, float lumpW, float jetW)
@@ -1176,7 +1189,7 @@ namespace PlumeFX
                 pl.extRef = r0 * (1f + ty.growth * 2f);
                 pl.noiseSeed = new Vector3(UnityEngine.Random.value, UnityEngine.Random.value, UnityEngine.Random.value) * 10f;
                 pl.anchorL = emitL;
-                pl.jetScale = 1f / (R * 4.5f);          // fine jet pattern: billows ~ nozzle diameter
+                pl.jetScale = 1f / (R * 2.6f);          // fine jet pattern: billows ~ half the nozzle diameter
                 pl.flameScaleR = 0.3f / R;              // flame streaks: fine across ...
                 pl.flameScaleA = pl.flameScaleR * 0.2f; // ... stretched lengthwise
             }
@@ -1210,8 +1223,10 @@ namespace PlumeFX
             // fire jet per nozzle, plus its glow on the smoke right around it
             pl.flames.Clear();
             float boostI = Cfg.flameBoost > 0f ? fI : 0f;
-            float bright = Cfg.fire * 0.5f * (0.35f + 0.65f * thr) * (1f + Cfg.fireBoost * boostI) * (0.65f + 0.35f * fI);   // flame core (HDR), weaker higher up
-            pl.fireFog = Cfg.fire * (0.4f + 0.6f * thr) * (1f + 0.5f * Cfg.fireBoost * boostI);
+            float flick = Flicker(lastRenderTime > 0f ? lastRenderTime : 0f, pl.noiseSeed.x + pl.noiseSeed.y);
+            float bright = Cfg.fire * 0.5f * (0.35f + 0.65f * thr) * (1f + Cfg.fireBoost * boostI) * (0.65f + 0.35f * fI) * Mathf.Sqrt(flick);   // flame core (HDR), weaker higher up
+            pl.fireFog = Cfg.fire * (0.4f + 0.6f * thr) * (1f + 0.5f * Cfg.fireBoost * boostI) * Mathf.Sqrt(flick);
+            pl.flick = flick;
             pl.flameI = boostI;
             for (int k = 0; k < nN && k < Volume.MAXF; k++)
             {
@@ -1219,7 +1234,7 @@ namespace PlumeFX
                 Vector3 A = bt.InverseTransformPoint(a.nozW[k]);
                 float lk = Lf * rk / R;
                 pl.flames.Add(new Flame { a = A, b = A + dirL * lk, r = rk, bright = bright });
-                if (Cfg.glow > 0f) glows.Add(new Glow { pos = A + dirL * (lk * 0.05f), posB = A + dirL * (lk * 0.75f), strength = Cfg.glow * thr * (1f + 1.5f * boostI), radius = rk * (1.8f + 2.5f * boostI) });
+                if (Cfg.glow > 0f) glows.Add(new Glow { pos = A + dirL * (lk * 0.05f), posB = A + dirL * (lk * 0.75f), strength = Cfg.glow * thr * (1f + 1.5f * boostI) * flick, radius = rk * (2.6f + 5f * boostI) });
             }
 
             // ----- near field -----
@@ -1395,7 +1410,7 @@ namespace PlumeFX
                     gc.rJet = Mathf.Max(gc.rJet, dEff * 1.2f + spread);
                     gc.densBase = densF;
                     // firelight at the impact: the cloud glows from inside there
-                    if (Cfg.glow > 0f) glows.Add(new Glow { pos = hitL + gc.upL * (gc.rJet * 0.5f), posB = hitL + gc.upL * (gc.rJet * 0.6f), strength = Cfg.glow * (0.6f + 1.0f * boostI) * S, radius = gc.rJet * (2f + 1.5f * boostI) });
+                    if (Cfg.glow > 0f) glows.Add(new Glow { pos = hitL + gc.upL * (gc.rJet * 0.5f), posB = hitL + gc.upL * (gc.rJet * 0.6f), strength = Cfg.glow * (0.6f + 1.0f * boostI) * S * pl.flick, radius = gc.rJet * (2.6f + 2.5f * boostI) });
                 }
             }
             else if (gc != null) gc.feeding = false;

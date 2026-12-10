@@ -81,6 +81,7 @@ ones you are most likely to change:
 | `groundDrift`, `windDrift` | `0.7`, `0.3` | How strongly the ground cloud and the column drift with the wind. |
 | `trailLife` | `1500` | Seconds of game time the trail stays at most. |
 | `fire`, `flameBoost`, `fireBoost` | `3`, `14`, `1.4` | Brightness of the exhaust and the extra length and brightness of the flame near the ground. |
+| `flicker`, `crevice` | `0.4`, `0.3` | Flicker of the firelight with the boiling exhaust; darker crevices between the small lumps of the smoke. |
 | `columnCloudStyle` | `1` | Column with large connected billows like the ground cloud. `0` gives finer, more ragged billows. |
 | `shadows` | `true` | The smoke casts shadows. |
 | `resolution` | `0.5` | Fraction of the screen resolution (per axis) the smoke is computed at. `1` is sharper and costs about three times as much. |

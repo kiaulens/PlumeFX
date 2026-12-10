@@ -96,6 +96,7 @@ namespace PlumeFX
             cam.allowHDR = false;
             cam.allowMSAA = false;
 
+            float se; if (float.TryParse(Arg("-sun") ?? "", NumberStyles.Float, Inv, out se)) sunEl = se;   // sun elevation in degrees
             BuildScene();
             string shot = Arg("-screenshot");
             if (shot != null) StartCoroutine(SelfCheck(shot));

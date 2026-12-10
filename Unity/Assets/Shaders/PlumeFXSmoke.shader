@@ -47,6 +47,7 @@ Shader "PlumeFX/Smoke"
         float3 _FineA, _FineB; // region with fine steps and the exact density (narrow jet at the nozzle)
         float _FineR, _FineStep;
         float _FireFog;        // self-glow of the hot smoke at the nozzle
+        float _Crevice;        // darkening of the crevices between the small lumps (0..1)
         float4 _PFXRect;       // screen rectangle of this volume (uv x0, y0, x1, y1): only these pixels are drawn
         float4 _PFXLowTS;      // small buffer: xy 1 / size, zw size
         float4 _PFXTemporal;   // x step factor of the lean pass in the smoke, y frame index 0..63 of the pixel pattern,
@@ -89,15 +90,18 @@ Shader "PlumeFX/Smoke"
 
         // density at p: from the grids, near the nozzle exactly from the elements (soft transition)
         // density at p: from the volume's grids, near the nozzle from the fine jet grid (soft transition)
-        float densAt(float3 p, float foot, bool fineRay, out float nn, out float fw, out float sg)
+        // jw = share of the jet pattern at p (the exhaust right at the nozzle: it glows itself, the firelight around it is
+        // meant for the smoke further out)
+        float densAt(float3 p, float foot, bool fineRay, out float nn, out float fw, out float sg, out float jw)
         {
             fw = 0.0;
             sg = 1.0;
             if (fineRay) fw = 1.0 - smoothstep(_FineR, _FineR * 1.5 + 0.5, fineDist(p));
-            float dG = 0.0, dA = 0.0, nG = 0.5, nA = 0.5, sJ = 1.0;
-            if (fw < 1.0) dG = densityGrid(p, foot, nG, sg);
-            if (fw > 0.0) dA = densityJet(p, foot, nA, sJ);
+            float dG = 0.0, dA = 0.0, nG = 0.5, nA = 0.5, sJ = 1.0, jG = 0.0, jA = 0.0;
+            if (fw < 1.0) dG = densityGrid(p, foot, nG, sg, jG);
+            if (fw > 0.0) dA = densityJet(p, foot, nA, sJ, jA);
             nn = lerp(nG, nA, fw);
+            jw = lerp(jG, jA, fw);
             return lerp(dG, dA, fw);
         }
 
@@ -272,7 +276,8 @@ Shader "PlumeFX/Smoke"
                 float sg;
                 float d = 0.0;
                 nn = 0.5; fw = 0.0; sg = -1.0;
-                if (abs(_PFXDebug - 12.0) > 0.5) d = densAt(p, foot, fineRay, nn, fw, sg);   // debugging 12: no density at all (cost of the loop)
+                float jw = 0.0;
+                if (abs(_PFXDebug - 12.0) > 0.5) d = densAt(p, foot, fineRay, nn, fw, sg, jw);   // debugging 12: no density at all (cost of the loop)
                 if (d > 0.002 && wasEmpty > 0.5 && k > 0 && abs(_PFXDebug - 3.0) > 0.5)
                 {
                     // search the entry into the smoke: otherwise the steps show up as terraces on the surface
@@ -282,13 +287,14 @@ Shader "PlumeFX/Smoke"
                         float tm = 0.5 * (a0 + a1);
                         float n2, f2;
                         float s2;
-                        if (densAt(ro + rd * tm, foot, fineRay, n2, f2, s2) > 0.002) a1 = tm; else a0 = tm;
+                        float j2;
+                        if (densAt(ro + rd * tm, foot, fineRay, n2, f2, s2, j2) > 0.002) a1 = tm; else a0 = tm;
                     }
                     // first sample behind the surface slightly offset per pixel (no contour lines); temporal: by up to a
                     // whole step (the frames together sample the whole step)
                     t = a1 + jit * (tempo ? nearStep : min(st * 0.12, 0.5));
                     p = ro + rd * t;
-                    d = densAt(p, foot, fineRay, nn, fw, sg);
+                    d = densAt(p, foot, fineRay, nn, fw, sg, jw);
                 }
                 wasEmpty = d > 0.002 ? 0.0 : 1.0;
                 float3 em = 0;
@@ -317,11 +323,17 @@ Shader "PlumeFX/Smoke"
                         float3 sun = _SunColor * (lg.x * phase * lerp(0.7, 1.0, powder) + lg.y);
                         float odSide = abs(_PFXDebug - 9.0) < 0.5 ? 0.2 : 2.0 * densLightGrid(p + sideDir * (_ShadowLen * 2.5));
                         float occ = 0.45 * lg.z + 0.55 * exp(-odSide * _Extinction * _ShadowLen * 0.5);
+                        // crevices between the small lumps (low erosion noise) a little darker: the grids are too coarse
+                        // for their self-shadowing, so the cauliflower would look flat
+                        float crev = 1.0 - saturate(_Crevice * (1.0 + 0.8 * jw)) * saturate((0.62 - nn) * 2.5);
+                        sun *= crev;
+                        occ *= crev;
                         if (abs(_PFXDebug - 1.0) < 0.5) { occ = 1.0; sun = _SunColor * 0.5; }
                         float3 amb = (_AmbientColor + _BounceColor) * lerp(0.55, 1.0, occ);
                         // firelight from grid L: strong = near the flame, whiter; weak = further away, warmer
                         float gI = lg.w / max(1.0 - lg.w, 0.004);
                         float3 glow = lerp(_GlowColor, float3(1.0, 0.92, 0.75), saturate(gI * 0.5)) * gI;
+                        glow *= crev * (1.0 - 0.7 * jw);   // the exhaust itself glows (fire fog below), not lit flat white by its own flame
                         float3 S = _SmokeColor * (sun + amb + glow);
                         // glowing fog right behind the nozzle: hot spots follow the streaming jet pattern
                         if (_FireFog > 0.0 && nearFl)
@@ -329,8 +341,11 @@ Shader "PlumeFX/Smoke"
                             float h = heatAt(p);
                             if (h > 0.003)
                             {
-                                float he = saturate(h * (0.85 + 1.8 * (nn - 0.5)));   // hotter and cooler spots: boiling, glowing fog
-                                S += fireColor(he) * (_FireFog * pow(he, 1.5));
+                                // hot and cooler cells with the boiling pattern: the hottest lumps glow, the gaps between
+                                // them stay darker (the exhaust in the photos is full of bright and dark cells)
+                                float cell = saturate(0.5 + (nn - 0.5) * 1.6);
+                                float he = saturate(h * lerp(0.5, 1.3, cell));
+                                S += fireColor(he) * (_FireFog * he * he);
                             }
                         }
                         Ls += T * a * (ss / sig) * S;

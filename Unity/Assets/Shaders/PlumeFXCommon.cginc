@@ -256,6 +256,33 @@ void noiseQ(float3 qq, float3 osc, out float lump, out float n)
       + PFX_NOISE(q * 2.3 + 0.31 - osc * 0.5).r * 0.25;
 }
 
+// Boiling of the jet: the pattern streams away from the nozzle (_JetPhase) and churns at the same time. Two layers drift
+// through the noise across the flow and fade in turns (triangle weights that add up to 1: a layer jumps back only while
+// it is invisible), so lumps form and dissolve instead of only moving along. The mix keeps the contrast of one layer.
+void boilLayers(out float3 o0, out float3 o1, out float w0, out float w1)
+{
+    float bt = _PFXTime * 2.2;                                  // cycles per second
+    float f0 = frac(bt), f1 = frac(bt + 0.5);
+    float3 dr = float3(0.53, -0.29, 0.79) * (1.6 * _Boil);      // drift per cycle (noise units)
+    o0 = dr * f0;
+    o1 = dr * f1 + float3(7.3, 2.9, 5.1);
+    w0 = 1.0 - abs(2.0 * f0 - 1.0);
+    w1 = 1.0 - w0;
+}
+float boilMix(float a, float b, float w0, float w1) { return 0.5 + (w0 * a + w1 * b - 0.5) / sqrt(max(w0 * w0 + w1 * w1, 1e-4)); }
+
+// noiseQ for the jet: coarse billows and fine structure, both boiling
+void jetNoiseQ(float3 qq, out float lump, out float n)
+{
+    float3 o0, o1;
+    float w0, w1, lA, nA, lB, nB;
+    boilLayers(o0, o1, w0, w1);
+    noiseQ(qq + o0 * 2.5, 0, lA, nA);   // x2.5: the coarse billows (at 0.4 of the frequency) drift as far as the fine pattern
+    noiseQ(qq + o1 * 2.5, 0, lB, nB);
+    lump = boilMix(lA, lB, w0, w1);
+    n = boilMix(nA, nB, w0, w1);
+}
+
 // Share of the ground cloud at a point (soft, spatial - no seam between column and cloud): there a noise
 // that matches the size of the billows (otherwise the fine column pattern breaks the large billows into small shreds)
 float cloudW(float3 p)
@@ -350,9 +377,7 @@ float densityN(float3 p, out float nOut, out float gap)
     }
     if (wJ > 0.01)
     {
-        float tt = _PFXTime;
-        float3 osc = float3(sin(tt * 7.1), sin(tt * 5.3 + 1.3), sin(tt * 6.2 + 2.1)) * _Boil;
-        noiseQ((p - _JetOrigin) * _JetScale - _JetPhase, osc, l1, n1);
+        jetNoiseQ((p - _JetOrigin) * _JetScale - _JetPhase, l1, n1);
         lump += wJ * l1; n += wJ * n1; wSum += wJ; w2 += wJ * wJ;
     }
     // mixed patterns: restore the contrast (otherwise the transition becomes smooth and washed out)
@@ -436,12 +461,15 @@ float3 fireColor(float h)
     return lerp(c, float3(1.0, 0.97, 0.9), saturate((h - 0.8) * 4.0));
 }
 
-// Fire jet: glowing, streaked core right out of the nozzle. em = emission per m, sig = extinction per m
+// Fire jet: glowing core right out of the nozzle, a churning mass of hot and cooler cells. em = emission per m,
+// sig = extinction per m
 void flameAt(float3 p, out float3 em, out float sig)
 {
     em = 0;
     sig = 0;
     int nf = (int)_FlameN;
+    float nn = -1.0;   // the boiling cell pattern, fetched once at the first flame that needs it (shared by all flames:
+                       // the jet's pattern, a little finer and stretched along the flow)
     [loop] for (int i = 0; i < nf; i++)
     {
         float3 A = _FlA[i].xyz;
@@ -457,19 +485,24 @@ void flameAt(float3 p, out float3 em, out float sig)
         float wI = _FlScale.z;
         float rf = R * (0.95 + (0.45 + 3.0 * wI) * u) * (1.0 - (0.75 - 0.4 * wI) * smoothstep(0.4 + 0.2 * wI, 1.0, u));   // several boosters: the jets merge
         if (rho >= rf * 1.45) continue;
-        float L = sqrt(L2);
-        float3 dax = ax / L;
-        float3 q = rv * _FlScale.x + dax * (u * L * _FlScale.y) - _FlPhase + float3(i * 3.7, i * 1.3, i * 5.1);
-        float nn = PFX_NOISE(q).r * 0.65 + PFX_NOISE(q * 2.1 + 0.37).r * 0.35;
+        if (nn < 0.0)
+        {
+            float3 dax = ax / sqrt(L2);
+            float3 q = (p - _JetOrigin) * (_JetScale * 0.9) - _JetPhase * 0.9 - dax * (dot(p - _JetOrigin, dax) * _JetScale * 0.3) + _NoiseOffset;
+            float3 o0, o1;
+            float b0, b1;
+            boilLayers(o0, o1, b0, b1);
+            nn = boilMix(PFX_NOISE(q + o0).r, PFX_NOISE(q + o1).r, b0, b1) * 0.65 + PFX_NOISE(q * 2.1 + 0.37).r * 0.35;
+        }
         float c = 1.0 - rho / rf;
-        float f = smoothstep(0.0, 0.55, c + (nn - 0.5) * 0.8);
+        float f = smoothstep(0.0, 0.55, c + (nn - 0.5) * 0.7);
         float along = smoothstep(0.0, 0.025, u) * (1.0 - smoothstep(0.3 + 0.3 * nn + 0.3 * wI, 1.0, u));
         float k = f * along;
         if (k <= 0.0) continue;
-        float temp = saturate((0.6 + 0.55 * c + (nn - 0.5) * 0.5) * (1.0 - (0.55 - 0.25 * wI) * u));
+        float temp = saturate((0.6 + 0.55 * c + (nn - 0.5) * 0.8) * (1.0 - (0.55 - 0.25 * wI) * u));
         float s = k * 1.3 / rf;
         sig += s;
-        em += fireColor(temp) * (s * _FlB[i].w * (0.2 + 0.8 * temp * temp));
+        em += fireColor(temp) * (s * _FlB[i].w * (0.15 + 0.85 * temp * temp));   // hot cells brighter than cool ones
     }
 }
 // ---------- voxel grids (renderer v2) ----------
@@ -544,9 +577,7 @@ void coarseAt(float3 p, out float4 A, out float4 B)
     if (wC > 0.01) { lump += wC * lumpC; wSum += wC; w2 += wC * wC; }
     if (wJ > 0.01)
     {
-        float tt = _PFXTime;
-        float3 osc = float3(sin(tt * 7.1), sin(tt * 5.3 + 1.3), sin(tt * 6.2 + 2.1)) * _Boil;
-        noiseQ((p - _JetOrigin) * _JetScale - _JetPhase, osc, l1, n1);
+        jetNoiseQ((p - _JetOrigin) * _JetScale - _JetPhase, l1, n1);
         lump += wJ * l1; wSum += wJ; w2 += wJ * wJ;
     }
     float kc = wSum / sqrt(max(w2, 1e-4));
@@ -565,9 +596,10 @@ float noiseLod(float foot, float k) { return log2(max(foot * k * 64.0, 1.0)); }
 float noiseN2(float3 q, float l) { return PFX_NOISE_LOD(q, l).r * 0.75 + (l < 1.0 ? PFX_NOISE_LOD(q * 2.3 + 0.31, l + 1.2).r : _NoiseMean) * 0.25; }
 
 // the part per sample: the fine erosion noise of the noise domains present (shares from grid B) on the shape from grid A
-float densityAB(float4 A, float4 B, float3 p, float foot, out float nOut)
+float densityAB(float4 A, float4 B, float3 p, float foot, out float nOut, out float jOut)
 {
     float wC = B.x, wY = B.y, wJ = B.z, wB = saturate(1.0 - wC - wY - wJ);
+    jOut = wJ;
     if (abs(_PFXDebug - 8.0) < 0.5) { wC = 0.0; wY = 0.0; wJ = 0.0; wB = 0.0; }
     float n = 0.0, wSum = 0.0, w2 = 0.0, n1;
     if (wB > 0.01)
@@ -590,11 +622,13 @@ float densityAB(float4 A, float4 B, float3 p, float foot, out float nOut)
     }
     if (wJ > 0.01)
     {
-        float tt = _PFXTime;
-        float3 osc = float3(sin(tt * 7.1), sin(tt * 5.3 + 1.3), sin(tt * 6.2 + 2.1)) * _Boil;
         float3 q = (p - _JetOrigin) * _JetScale - _JetPhase + _NoiseOffset;
         float lj = noiseLod(foot, _JetScale);
-        n1 = PFX_NOISE_LOD(q + osc * 0.35, lj).r * 0.75 + PFX_NOISE_LOD(q * 2.3 + 0.31 - osc * 0.5, lj + 1.2).r * 0.25;
+        float3 o0, o1;
+        float b0, b1;
+        boilLayers(o0, o1, b0, b1);
+        // the coarse octave boils, the fine one (a quarter) only streams: three fetches instead of four
+        n1 = boilMix(PFX_NOISE_LOD(q + o0, lj).r, PFX_NOISE_LOD(q + o1, lj).r, b0, b1) * 0.75 + PFX_NOISE_LOD(q * 2.3 + 0.31, lj + 1.2).r * 0.25;
         n += wJ * n1; wSum += wJ; w2 += wJ * wJ;
     }
     float kc = wSum / sqrt(max(w2, 1e-4));
@@ -604,9 +638,10 @@ float densityAB(float4 A, float4 B, float3 p, float foot, out float nOut)
     return smoothstep(0.0, lerp(0.18, 0.08, A.w), shape - (1.0 - n) * (_Erosion + A.z)) * A.y;
 }
 
-float densityGrid(float3 p, float foot, out float nOut, out float sOut)
+float densityGrid(float3 p, float foot, out float nOut, out float sOut, out float jOut)
 {
     nOut = 0.5;
+    jOut = 0.0;
     float3 uvw = (p - _BoxMin) * _BoxInv;
     float4 A = _GridA.SampleLevel(pfx_linear_clamp_sampler, uvw, 0);
     sOut = A.y > 0.0 ? A.x : -1.0;   // shape value: close to the smoke above about -0.2 (step control)
@@ -614,20 +649,21 @@ float densityGrid(float3 p, float foot, out float nOut, out float sOut)
     // debugging (cost analysis): 10 = grid A only, 8 = without the noise fetches
     if (abs(_PFXDebug - 10.0) < 0.5) return smoothstep(0.0, 0.15, saturate(A.x * 2.0) - 0.5 * _Erosion) * A.y;
     float4 B = _GridB.SampleLevel(pfx_linear_clamp_sampler, uvw, 0);
-    return densityAB(A, B, p, foot, nOut);
+    return densityAB(A, B, p, foot, nOut, jOut);
 }
 
 // the same from the jet grid (region of the narrow jet at the nozzle)
-float densityJet(float3 p, float foot, out float nOut, out float sOut)
+float densityJet(float3 p, float foot, out float nOut, out float sOut, out float jOut)
 {
     nOut = 0.5;
+    jOut = 0.0;
     float3 d = p - _JetO;
     float3 uvw = float3(dot(d, _JetUi), dot(d, _JetVi), dot(d, _JetWi));
     float4 A = _JetA.SampleLevel(pfx_linear_clamp_sampler, uvw, 0);
     sOut = A.y > 0.0 ? A.x : -1.0;
     if (A.x <= 0.0 || A.y <= 0.0) return 0.0;
     float4 B = _JetB.SampleLevel(pfx_linear_clamp_sampler, uvw, 0);
-    return densityAB(A, B, p, foot, nOut);
+    return densityAB(A, B, p, foot, nOut, jOut);
 }
 
 // density for light and shadow from grid A: soft, without the erosion threshold (as densityLight)

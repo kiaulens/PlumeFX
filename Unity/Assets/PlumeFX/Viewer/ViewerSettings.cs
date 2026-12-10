@@ -40,7 +40,7 @@ namespace PlumeFX
             { "columnCloudStyle", new[] { 0f, 1f } }, { "columnFoot", new[] { 0f, 2f } }, { "groundSize", new[] { 0f, 3f } },
             { "groundDrift", new[] { 0f, 2f } }, { "groundRange", new[] { 0f, 40f } }, { "srbStrength", new[] { 0f, 2f } },
             { "keroloxStrength", new[] { 0f, 2f } }, { "methaloxStrength", new[] { 0f, 2f } }, { "hydrogenStrength", new[] { 0f, 2f } },
-            { "resolution", new[] { 0.25f, 1f } },
+            { "resolution", new[] { 0.25f, 1f } }, { "flicker", new[] { 0f, 1f } }, { "crevice", new[] { 0f, 1f } },
         };
 
         public string path;

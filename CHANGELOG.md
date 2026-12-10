@@ -28,6 +28,12 @@
   inside the cloud are gone.
 - The shaders are compiled while the flight scene loads (the first ignition after an update no longer stutters for
   about 0.2 s).
+- Look, first pass towards the launch photos: the exhaust at the nozzle is lumpy from the exit plane on, with a finer
+  pattern that churns (two noise layers drift and fade in turns) while it streams away; the flame and the glowing
+  exhaust consist of hot and cooler cells instead of smooth streaks, and near the ground the exhaust stays dense enough
+  to show them. The firelight flickers with the boiling exhaust (new setting `flicker`) and reaches further into the
+  smoke; the exhaust is no longer lit flat white by its own flame. The crevices between the small lumps are a little
+  darker (new setting `crevice`), so the cauliflower surface of the ground cloud stands out.
 
 ## 1.0.0 (2026-10-05)
 

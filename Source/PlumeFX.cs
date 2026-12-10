@@ -41,6 +41,8 @@ namespace PlumeFX
                 n.TryGetValue("jetFlow", ref jetFlow);
                 n.TryGetValue("glow", ref glow);
                 n.TryGetValue("fire", ref fire);
+                n.TryGetValue("flicker", ref flicker);
+                n.TryGetValue("crevice", ref crevice);
                 n.TryGetValue("flameLength", ref flameLength);
                 n.TryGetValue("flameBoost", ref flameBoost);
                 n.TryGetValue("fireBoost", ref fireBoost);
