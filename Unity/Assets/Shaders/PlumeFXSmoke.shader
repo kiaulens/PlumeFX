@@ -6,12 +6,15 @@
 // Density: shape (distance to the capsule) bulged with coarse noise (billows) and eroded with fine noise (edge).
 // Renderer v2: the compute shader PlumeFXVoxel bakes the coarse density and the light of each volume into voxel grids
 // whenever the volume is updated; the ray march here samples them and only adds the fine erosion noise per sample.
-// The narrow jet right at the nozzle (_FineA/_FineB/_FineR) is still computed from the elements (the grid is too coarse there).
+// The narrow jet right at the nozzle (_FineA/_FineB/_FineR) has a fine grid of its own along the jet axis (jet grid).
 // Exhaust jet at the nozzle: fine noise that sticks to the nozzle and streams away from it; jet chains end flat in the nozzle exit plane.
 // Fire jet: glowing core per nozzle (emission + absorption), plus glowing smoke (heat field) right behind the nozzle.
 // Light: Beer-Lambert, shadow ray towards the sun, multiple scattering, Henyey-Greenstein, sky light, firelight of the flame.
-// Drawing: the plugin renders pass 0 per volume as a full-screen pass into a buffer of reduced resolution (command buffer
-// on the camera, PlumeFX/Composite blends it onto the image); the ray comes from the camera, the box from _PFXW2O.
+// Drawing: the plugin renders pass 0 (and pass 2 for the rays near jet and flames) per volume over the volume's screen
+// rectangle into a buffer of reduced resolution (command buffer on the camera, DrawProcedural); the ray comes from the
+// camera, the box from _PFXW2O. Second target: where along the ray the smoke shows (depth for the temporal history).
+// Temporal: the lean pass takes larger steps, offset per pixel and frame; PlumeFX/Composite averages the frames
+// (reprojected history) and blends the result onto the image.
 // Second pass: ShadowCaster (the volume's MeshRenderer, shadows only) - the smoke casts shadows on terrain and vessels.
 Shader "PlumeFX/Smoke"
 {
@@ -44,6 +47,28 @@ Shader "PlumeFX/Smoke"
         float3 _FineA, _FineB; // region with fine steps and the exact density (narrow jet at the nozzle)
         float _FineR, _FineStep;
         float _FireFog;        // self-glow of the hot smoke at the nozzle
+        float4 _PFXRect;       // screen rectangle of this volume (uv x0, y0, x1, y1): only these pixels are drawn
+        float4 _PFXLowTS;      // small buffer: xy 1 / size, zw size
+        float4 _PFXTemporal;   // x step factor of the lean pass in the smoke, y frame index 0..63 of the pixel pattern,
+                               // z 1 = temporal (samples offset per pixel and frame, averaged by the history), w step factor through air
+
+        struct v2fq { float4 pos : SV_POSITION; };
+        struct fout { float4 c : SV_Target0; float4 z : SV_Target1; };
+
+        // two triangles over the volume's screen rectangle (DrawProcedural, 6 vertices). uv 0..1 from the bottom of the
+        // image as in a Blit into a render texture (memory row 0 = uv.y 0); clip space directly, so flipped where the
+        // texture origin is at the top (Direct3D, Metal, Vulkan)
+        v2fq vertQ(uint id : SV_VertexID)
+        {
+            float2 c = float2((id == 1u || id == 2u || id == 4u) ? 1.0 : 0.0, (id == 2u || id == 4u || id == 5u) ? 1.0 : 0.0);
+            float2 ndc = lerp(_PFXRect.xy, _PFXRect.zw, c) * 2.0 - 1.0;
+            #if UNITY_UV_STARTS_AT_TOP
+            ndc.y = -ndc.y;
+            #endif
+            v2fq o;
+            o.pos = float4(ndc, 0.5, 1.0);
+            return o;
+        }
 
         float hg(float c, float g)
         {
@@ -63,14 +88,15 @@ Shader "PlumeFX/Smoke"
         }
 
         // density at p: from the grids, near the nozzle exactly from the elements (soft transition)
+        // density at p: from the volume's grids, near the nozzle from the fine jet grid (soft transition)
         float densAt(float3 p, float foot, bool fineRay, out float nn, out float fw, out float sg)
         {
             fw = 0.0;
             sg = 1.0;
             if (fineRay) fw = 1.0 - smoothstep(_FineR, _FineR * 1.5 + 0.5, fineDist(p));
-            float dG = 0.0, dA = 0.0, nG = 0.5, nA = 0.5, gap;
+            float dG = 0.0, dA = 0.0, nG = 0.5, nA = 0.5, sJ = 1.0;
             if (fw < 1.0) dG = densityGrid(p, foot, nG, sg);
-            if (fw > 0.0) dA = densityN(p, nA, gap);
+            if (fw > 0.0) dA = densityJet(p, foot, nA, sJ);
             nn = lerp(nG, nA, fw);
             return lerp(dG, dA, fw);
         }
@@ -122,12 +148,15 @@ Shader "PlumeFX/Smoke"
 
         // heavy = false: pass 0, rays that pass neither the jet at the nozzle nor a flame - the grids only, a lean shader
         // (many pixels in flight); heavy = true: pass 2, the rest, with the exact jet and the flame. Every pixel takes one.
-        float4 marchFrag(v2f_img i, const bool heavy)
+        fout marchFrag(float2 uv, float2 pix, const bool heavy)
         {
+            fout o;
             if (abs(_PFXDebug - 7.0) < 0.5) discard;   // debugging: no ray march at all (cost of the other passes)
+            // debugging: 16 lean pass only, 17 heavy pass only, 18 heavy only without the exact jet, 19 heavy only without the flame
+            if (heavy ? abs(_PFXDebug - 16.0) < 0.5 : (_PFXDebug > 16.5 && _PFXDebug < 19.5)) discard;
             gW2O = _PFXW2O;
             // camera ray through this pixel (uv 0..1 from the bottom left, NDC -1..1)
-            float2 ndc = i.uv * 2.0 - 1.0;
+            float2 ndc = uv * 2.0 - 1.0;
             float3 roW = _PFXCamPos;
             float3 rdW = normalize(_PFXCamFwd + _PFXCamRight * ((ndc.x + _PFXProj.z) * _PFXProj.x) + _PFXCamUp * ((ndc.y + _PFXProj.w) * _PFXProj.y));
             // compute in box space (the box hangs on the celestial body); distances along the ray stay the same
@@ -138,7 +167,7 @@ Shader "PlumeFX/Smoke"
             if (tf <= tn) discard;
             if (_UseDepth > 0.5)
             {
-                float eye = tex2D(_PFXDepth, i.uv).r;
+                float eye = tex2Dlod(_PFXDepth, float4(uv, 0.0, 0.0)).r;
                 float sceneT = eye / max(dot(rdW, _PFXCamFwd), 1e-3);
                 tf = min(tf, sceneT);
             }
@@ -168,29 +197,37 @@ Shader "PlumeFX/Smoke"
             }
             bool flameHit = tFl1 > tn && tFl0 < tf;
             if (heavy != (fineHit || flameHit)) discard;
-            if (abs(_PFXDebug - 11.0) < 0.5) return heavy ? float4(1.0, 0.0, 0.0, 1.0) : float4(0.0, 1.0, 0.0, 1.0);   // debugging: which pass
+            if (abs(_PFXDebug - 11.0) < 0.5)   // debugging: which pass
+            {
+                o.c = heavy ? float4(1.0, 0.0, 0.0, 1.0) : float4(0.0, 1.0, 0.0, 1.0);
+                o.z = float4(0.0, 1.0, 0.0, 1.0);
+                return o;
+            }
             tKeep0 = min(tKeep0, tFl0);
             tKeep1 = max(tKeep1, tFl1);
-            // the jet at the nozzle from the elements: preselection of the elements on the ray
-            bool fineRay = heavy && fineHit;
-            gMaskP = uint4(0u, 0u, 0u, 0u);
-            if (fineRay) gMaskP = rayMask(ro, rd, tn, tf, 0.0, (int)_Count);
-            gMaskL = gMaskP;
+            // the jet at the nozzle from the jet grid
+            bool fineRay = heavy && fineHit && abs(_PFXDebug - 18.0) > 0.5;
 
+            // temporal (lean pass): larger steps, the samples offset per pixel and frame - the history averages them to the
+            // fine result (stratified over the frames); the heavy pass (jet, flame) keeps the fine steps and no history
+            bool tempo = !heavy && _PFXTemporal.z > 0.5;
+            float K = tempo ? _PFXTemporal.x : 1.0;
             float len = tf - tn;
-            float baseStep = max(len / _Steps, _GridCell * 0.6);   // through empty air
-            float nearStep = min(baseStep, _GridCell * 0.35);      // close to and inside the smoke (surface, erosion)
+            float baseStep = max(len / _Steps, _GridCell * 0.6) * (tempo ? _PFXTemporal.w : 1.0);   // through empty air
+            float nearStep = min(baseStep, _GridCell * 0.35 * K);  // close to and inside the smoke (surface, erosion)
             float cosT = dot(rd, _SunDir);
             float phase = (hg(cosT, 0.3) * 0.6 + hg(cosT, -0.2) * 0.4) * 0.8;
 
             float T = 1.0;
             float3 Ls = 0;     // scattered light (smoke)
             float3 Le = 0;     // emission (flame)
-            // no per-pixel offset of the start: at reduced resolution it shows as grain (the entry search keeps the
-            // surface free of terraces); only the first sample behind the surface is offset a little
-            float jit = abs(_PFXDebug - 2.0) < 0.5 ? 0.5 : ign(i.pos.xy);
+            float zAcc = 0.0, wAcc = 0.0;   // where along the ray the smoke shows (reprojection of the history)
+            // without temporal no per-pixel offset of the start: at reduced resolution it shows as grain (the entry search
+            // keeps the surface free of terraces); only the first sample behind the surface is offset a little.
+            // Temporal: the offset changes every frame (interleaved gradient noise) and the history averages it.
+            float jit = abs(_PFXDebug - 2.0) < 0.5 ? 0.5 : (tempo ? ign(pix + 5.588238 * _PFXTemporal.y) : ign(pix));
             float st = baseStep;
-            float t = tn + st * 0.5;
+            float t = tn + st * (tempo ? jit : 0.5);
             // sideways towards the camera (sky light on the side facing the viewer), horizontal
             float3 sideDir = -rd - _Up * dot(-rd, _Up);
             float sideL = length(sideDir);
@@ -199,7 +236,12 @@ Shader "PlumeFX/Smoke"
             float wasEmpty = 1.0;
             float nIt = 0.0, nLit = 0.0;   // debugging (6): steps and lit samples per pixel
             float nIn = 0.0;               // steps inside the shape so far: they grow (bounded work in long thin smoke)
-            if (abs(_PFXDebug - 13.0) < 0.5) return float4(0.5, 0.5, 0.5, 0.5);   // debugging 13: set-up only, no loop
+            if (abs(_PFXDebug - 13.0) < 0.5)   // debugging 13: set-up only, no loop
+            {
+                o.c = float4(0.5, 0.5, 0.5, 0.5);
+                o.z = float4(0.0, 1.0, 0.0, 0.5);
+                return o;
+            }
             [loop] for (int k = 0; k < 320; k++)
             {
                 if (t >= tf) break;
@@ -242,15 +284,16 @@ Shader "PlumeFX/Smoke"
                         float s2;
                         if (densAt(ro + rd * tm, foot, fineRay, n2, f2, s2) > 0.002) a1 = tm; else a0 = tm;
                     }
-                    // first sample behind the surface slightly offset per pixel (no contour lines)
-                    t = a1 + jit * min(st * 0.12, 0.5);
+                    // first sample behind the surface slightly offset per pixel (no contour lines); temporal: by up to a
+                    // whole step (the frames together sample the whole step)
+                    t = a1 + jit * (tempo ? nearStep : min(st * 0.12, 0.5));
                     p = ro + rd * t;
                     d = densAt(p, foot, fineRay, nn, fw, sg);
                 }
                 wasEmpty = d > 0.002 ? 0.0 : 1.0;
                 float3 em = 0;
                 float sf = 0.0;
-                bool nearFl = heavy && t >= tFl0 && t <= tFl1;
+                bool nearFl = heavy && t >= tFl0 && t <= tFl1 && abs(_PFXDebug - 19.0) > 0.5;
                 if (nearFl) flameAt(p, em, sf);
                 float ss = d > 0.002 ? d * _Extinction : 0.0;
                 float sig = ss + sf;
@@ -262,8 +305,10 @@ Shader "PlumeFX/Smoke"
                 if (sig > 1e-5)
                 {
                     // small steps in dense smoke (at most ~50 % coverage per step): soft, calm surface
-                    st = clamp(1.0 / sig, 0.03, st);
+                    st = clamp(K / sig, 0.03, st);
                     float a = 1.0 - exp(-sig * st);
+                    zAcc += T * a * t;
+                    wAcc += T * a;
                     if (ss > 0.0)
                     {
                         nLit += 1.0;
@@ -297,7 +342,12 @@ Shader "PlumeFX/Smoke"
                 tPrev = t;
                 t += st;
             }
-            if (abs(_PFXDebug - 6.0) < 0.5) return float4(saturate(nIt / 256.0), saturate(nLit / 64.0), 0.0, 1.0);
+            if (abs(_PFXDebug - 6.0) < 0.5)
+            {
+                o.c = float4(saturate(nIt / 256.0), saturate(nLit / 64.0), 0.0, 1.0);
+                o.z = float4(0.0, 1.0, 0.0, 1.0);
+                return o;
+            }
             float alpha = 1.0 - T;
             float lumE = dot(Le, float3(0.3, 0.5, 0.2));
             if (alpha < 0.002 && lumE < 0.003) discard;
@@ -315,7 +365,12 @@ Shader "PlumeFX/Smoke"
             }
             // flame core softly limited (at most ~2): in the game with HDR/bloom it glows over without blinding
             float3 fl = Le * (2.0 * (1.0 - exp(-lumE * 0.5)) / max(lumE, 1e-4));
-            return float4(c + fl, alpha);
+            o.c = float4(c + fl, alpha);
+            // second target, blended like the colour: x mean depth of the smoke on this ray (premultiplied), y share of
+            // jet/flame pixels (not premultiplied: 1 stays 1 unless nearer smoke covers it - no history there), w alpha
+            float zm = wAcc > 1e-6 ? zAcc / wAcc : tn;
+            o.z = float4(zm * alpha, heavy ? 1.0 : 0.0, 0.0, alpha);
+            return o;
         }
     ENDCG
 
@@ -323,7 +378,8 @@ Shader "PlumeFX/Smoke"
     {
         Tags { "Queue"="Transparent+10" "RenderType"="Transparent" "IgnoreProjector"="True" }
 
-        // main pass: full screen (Blit) into the buffer of reduced resolution, premultiplied colour
+        // main pass: the volume's screen rectangle (DrawProcedural) into the buffers of reduced resolution, premultiplied
+        // colour and depth
         Pass
         {
             Cull Off
@@ -332,11 +388,11 @@ Shader "PlumeFX/Smoke"
             Blend One OneMinusSrcAlpha
 
             CGPROGRAM
-            #pragma vertex vert_img
+            #pragma vertex vertQ
             #pragma fragment fragLean
             #pragma target 5.0
 
-            float4 fragLean(v2f_img i) : SV_Target { return marchFrag(i, false); }
+            fout fragLean(v2fq i) { return marchFrag(i.pos.xy * _PFXLowTS.xy, i.pos.xy, false); }
             ENDCG
         }
 
@@ -409,11 +465,11 @@ Shader "PlumeFX/Smoke"
             Blend One OneMinusSrcAlpha
 
             CGPROGRAM
-            #pragma vertex vert_img
+            #pragma vertex vertQ
             #pragma fragment fragHeavy
             #pragma target 5.0
 
-            float4 fragHeavy(v2f_img i) : SV_Target { return marchFrag(i, true); }
+            fout fragHeavy(v2fq i) { return marchFrag(i.pos.xy * _PFXLowTS.xy, i.pos.xy, true); }
             ENDCG
         }
     }

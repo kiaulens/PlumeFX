@@ -49,7 +49,8 @@ Environment variables for the scene:
 | `PFX_SUNEL` | Sun elevation in degrees. |
 | `PFX_SHOTVIEWS` | Render stills only for these views (faster). |
 | `PFX_FLAMEBOOST`, `PFX_FIRE` | Override the flame settings for comparisons. |
-| `PFX_DEBUG` | Shader debug modes: 1 = light without shadow, 2 = no pixel jitter, 3 = no entry search, 4 = noise source, 5 = element type. |
+| `PFX_DEBUG` | Shader debug modes: 1 = light without shadow, 2 = no pixel jitter, 3 = no entry search, 4 = noise source, 5 = element type (more under the viewer). |
+| `PFX_TEMPORAL=0`, `PFX_TSTEP`, `PFX_TAIR`, `PFX_TWEIGHT` | Temporal accumulation off; step factors in the smoke and through air, share of each new frame. Stills reset the history and average 12 frames. |
 | `PFX_LOBES=10,30`, `PFX_CLOUDLOG=1` | Log the ground cloud parcels at these times, or cloud statistics every second. |
 | `PFX_GPUWIN` | GPU timing window in s (log lines `PLUMEFX_GPU`). |
 
@@ -85,6 +86,8 @@ that size whatever the window is). The measurement rebuilds and bakes every volu
 cost into bake, ray march + composite, shadow and rebuild CPU; the log line lists the grid sizes. Debug modes of the
 ray march: 6 steps per pixel as colour (red: steps/256, green: lit samples/64), 7 no march at all, 8 without the
 erosion noise, 9 without the light grid, 10 grid A only, 11 lean (green) or heavy (red) pass, 12 the loop without
-density, 13 the set-up only, 14 without jumping over empty blocks.
+density, 13 the set-up only, 14 without jumping over empty blocks, 15 temporal resolve (red: this frame only, green:
+history), 16 lean pass only, 17 heavy pass only, 18 heavy pass without the jet grid, 19 heavy pass without the flame.
+`-skipKernels <mask>` leaves out bake kernels when measuring (1 Bake, 2 Light, 4 Coarse, 8 BakeJet).
 The viewer shows the smoke without KSP's post-processing (TUFX), atmosphere (Scatterer) and lighting (Deferred), so
 the final colours and brightness still need a look in the game.

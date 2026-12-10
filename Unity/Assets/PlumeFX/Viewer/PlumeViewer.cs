@@ -75,6 +75,7 @@ namespace PlumeFX
             float dbgMode;
             Shader.SetGlobalFloat("_PFXDebug", float.TryParse(Arg("-debug") ?? "0", NumberStyles.Float, Inv, out dbgMode) ? dbgMode : 0f);
             Cfg.debugLog = false;
+            int sk; if (int.TryParse(Arg("-skipKernels") ?? "0", out sk)) PlumeSystem.skipKernels = sk;   // measurement: 1 Bake, 2 Light, 4 Coarse, 8 BakeJet
 
             string root = Path.GetFullPath(Path.Combine(Application.dataPath, ".."));   // the exe's folder, or Unity/ in the editor
             repoDir = Path.GetFullPath(Path.Combine(root, ".."));
@@ -354,7 +355,7 @@ namespace PlumeFX
             float at;
             Restart(float.TryParse(Arg("-time") ?? "8", NumberStyles.Float, Inv, out at) ? at : 8f);
             playing = false;
-            for (int i = 0; i < 3; i++) yield return null;
+            for (int i = 0; i < 24; i++) yield return null;   // the temporal history settles
             if (Array.IndexOf(Environment.GetCommandLineArgs(), "-measure") >= 0) yield return StartCoroutine(Measure());
             yield return StartCoroutine(Screenshot(Path.GetFullPath(file)));
             UnityEngine.Debug.Log("[PlumeFX viewer] self check done: t = " + t.ToString("0.0", Inv) + " s, " + sys.volumes.Count + " volumes, " +

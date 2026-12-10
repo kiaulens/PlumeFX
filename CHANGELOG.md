@@ -18,6 +18,16 @@
   over empty blocks, the firelight is baked with the light, and only rays that pass a flame or the jet at the nozzle
   run the exact (heavy) code. In KSP at 2560x1440 a Learstar A1 liftoff went from 38 to about 107 fps (134 fps without
   PlumeFX), the climb from 59 to 119 (143). The look stays the same apart from slightly softer edges.
+- Renderer: temporal accumulation (new setting `temporal`, on by default). Each frame samples the smoke with larger
+  steps, offset from frame to frame, and the last frames are averaged along the camera's motion (with the depth of the
+  smoke, so the history follows it; it is dropped where something hid that spot before and for the flames). The
+  narrow jet at the nozzle now has a fine grid of its own instead of evaluating every element per step: that was most
+  of the remaining cost. Faster baking (the occupancy grid in parallel, no light far outside the smoke), each uniform
+  set only where it is read. At 2560x1440 with a Learstar A1: liftoff 126 fps against 136 without PlumeFX (was 107),
+  climb 134 against 145 (was 119), the ascent with a long trail 161 against 177. A side effect: the faint ring lines
+  inside the cloud are gone.
+- The shaders are compiled while the flight scene loads (the first ignition after an update no longer stutters for
+  about 0.2 s).
 
 ## 1.0.0 (2026-10-05)
 

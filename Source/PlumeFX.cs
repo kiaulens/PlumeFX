@@ -62,6 +62,7 @@ namespace PlumeFX
                 n.TryGetValue("maxVolumes", ref maxVolumes);
                 n.TryGetValue("useDepth", ref useDepth);
                 n.TryGetValue("resolution", ref resolution);
+                n.TryGetValue("temporal", ref temporal);
                 n.TryGetValue("srbStrength", ref srbStrength);
                 n.TryGetValue("keroloxStrength", ref keroloxStrength);
                 n.TryGetValue("methaloxStrength", ref methaloxStrength);
@@ -143,11 +144,12 @@ namespace PlumeFX
                 sys = new PlumeSystem(smokeShader, compositeShader, voxelShader, noiseTex, cube);
                 sys.groundHit = GroundHit;
                 sys.surfaceRadius = SurfaceRadius;
+                sys.Prewarm();   // compile the shaders now, not at ignition
             }
             lastUT = Planetarium.GetUniversalTime();
             Cfg.Log("loaded, enabled=" + Cfg.enabled + " shader=" + (smokeShader != null ? smokeShader.name + (smokeShader.isSupported ? " (ok)" : " (NOT supported)") : "MISSING")
                     + " composite=" + (compositeShader != null ? (compositeShader.isSupported ? "ok" : "NOT supported") : "MISSING")
-                    + " voxel=" + (voxelShader != null ? (SystemInfo.supportsComputeShaders ? "ok" : "no compute support") : "MISSING") + " resolution=" + Cfg.resolution.ToString("0.##"));
+                    + " voxel=" + (voxelShader != null ? (SystemInfo.supportsComputeShaders ? "ok" : "no compute support") : "MISSING") + " resolution=" + Cfg.resolution.ToString("0.##") + " temporal=" + Cfg.temporal);
         }
 
         void OnDestroy()
@@ -174,9 +176,19 @@ namespace PlumeFX
         }
 
         // ---------- main loop ----------
+        long cpuTicks;     // main-thread time of LateUpdate (log)
+        int cpuFrames;
+
         void LateUpdate()
         {
             if (!Cfg.enabled || sys == null || !FlightGlobals.ready) return;
+            long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+            try { Tick(); }
+            finally { cpuTicks += System.Diagnostics.Stopwatch.GetTimestamp() - t0; cpuFrames++; }
+        }
+
+        void Tick()
+        {
             Vessel av = FlightGlobals.ActiveVessel;
             if (av == null) return;
             double ut = Planetarium.GetUniversalTime();
@@ -207,7 +219,14 @@ namespace PlumeFX
             CelestialBody sun = Planetarium.fetch != null ? Planetarium.fetch.Sun : null;
             Vector3 sunW = sun != null ? ((Vector3)(sun.position - body.position)).normalized : Vector3.up;
             sys.Render(bt, cam != null ? cam.transform.position : Vector3.zero, sunW, Time.time);
-            if (Cfg.debugLog && sys.plumes.Count > 0 && Time.time >= nextDbg) { nextDbg = Time.time + 1f; Cfg.Log("State: " + sys.DebugState() + " cam=" + (cam != null ? (cam.transform.position - av.transform.position).magnitude.ToString("F0") : "-")); }
+            if (Cfg.debugLog && sys.volumes.Count > 0 && Time.time >= nextDbg)
+            {
+                nextDbg = Time.time + 1f;
+                double lu = cpuFrames > 0 ? cpuTicks * 1000.0 / System.Diagnostics.Stopwatch.Frequency / cpuFrames : 0.0;
+                cpuTicks = 0; cpuFrames = 0;
+                Cfg.Log("State: " + sys.DebugState() + " cam=" + (cam != null ? (cam.transform.position - av.transform.position).magnitude.ToString("F0") : "-")
+                        + " | LateUpdate " + lu.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture) + " ms, " + sys.ProfileState());
+            }
         }
 
         // Launch pad: remember the exits of the flame trenches (the emitters of KSP's trench smoke, LaunchPadFX) - the ground

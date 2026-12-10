@@ -84,6 +84,7 @@ ones you are most likely to change:
 | `columnCloudStyle` | `1` | Column with large connected billows like the ground cloud. `0` gives finer, more ragged billows. |
 | `shadows` | `true` | The smoke casts shadows. |
 | `resolution` | `0.5` | Fraction of the screen resolution (per axis) the smoke is computed at. `1` is sharper and costs about three times as much. |
+| `temporal` | `true` | Each frame samples the smoke more coarsely, offset from frame to frame, and the last frames are averaged (following the camera). Much cheaper; `false` computes every frame completely. |
 | `steps`, `shadowSteps` | `64`, `4` | Ray-marching quality. |
 | `maxVolumes`, `maxDistance` | `0`, `600000` | Limits on smoke sections (`0` = unlimited) and draw distance in m. |
 | `srbStrength`, `keroloxStrength`, `methaloxStrength`, `hydrogenStrength` | `1`, `0`, `0`, `0` | Smoke per propellant type. Only solid fuel is tuned; the others are experimental. |
@@ -92,11 +93,12 @@ ones you are most likely to change:
 ## Performance
 
 PlumeFX is a ray marcher, so it costs GPU time, mostly while a large ground cloud fills the screen. Measured in KSP at
-2560x1440 with the stock Learstar A1 (four Kickbacks) on an RTX 5090: liftoff with the cloud filling the view at about
-107 fps against 134 fps without PlumeFX, about 1.9 ms per frame; the climb at 119 against 143 fps; at 10 km 169
-against 180 fps. Baking the grids is limited per frame, old and distant trail sections are recomputed only rarely, and smoke
-behind the planet's horizon is not drawn. If your frame rate drops, lower `resolution` (e.g. 0.35) or `steps`, or turn
-off `shadows`.
+2560x1440 with the stock Learstar A1 (four Kickbacks) on an RTX 5090, against the same flight without PlumeFX: liftoff
+with the cloud filling the view 126 against 136 fps (-8 %, about 0.6 ms per frame), the climb 134 against 145 fps,
+the wide view of the launch 120 against 127 fps, the ascent with a long trail 161 against 177 fps and 10 km about 174
+against 187 fps. The main thread spends at most about 0.5 ms per frame on the smoke (40 trail sections). Baking the
+grids is limited per frame, old and distant trail sections are recomputed only rarely, and smoke behind the planet's
+horizon is not drawn. If your frame rate drops, lower `resolution` (e.g. 0.35) or `steps`, or turn off `shadows`.
 
 ## Building
 

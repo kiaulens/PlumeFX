@@ -3,9 +3,11 @@
 //        (layout in PlumeFXCommon.cginc). Each thread group first collects the elements whose hull touches its block.
 // Light: per cell of the light grid the transmittance towards the sun, multiple scattering and ambient occlusion,
 //        sampled from grid A -> grid L. The ray march then needs one fetch for the light of a sample.
+// BakeJet: the same as Bake for the jet grid (the narrow jet at the nozzle, finely, in a box along the jet axis).
 #pragma kernel Bake
 #pragma kernel Light
 #pragma kernel Coarse
+#pragma kernel BakeJet
 
 Texture3D<float4> _NoiseTex;
 SamplerState sampler_NoiseTex;
@@ -18,10 +20,15 @@ RWTexture3D<unorm float4> _OutB, _OutL;    // 8 bit (shares, transmittances)
 RWTexture3D<float> _OutC;                  // coarse occupancy: largest shape value per block of 8x8x8 cells (-1 = empty)
 float3 _GridN;       // cells of grids A and B
 float3 _LightN;      // cells of grid L
+float3 _JetN;        // cells of the jet grid
+float3 _JetU, _JetV, _JetW;   // edges of the jet grid's box (box space; corner _JetO)
 float3 _SunDir;
 float _ShadowSteps, _ShadowLen;
 
 groupshared uint gsMask[4];
+
+// shape value without any element (shapeAt's soft union of three -1)
+float emptyS() { float kk = max(_SmoothK, 1e-3); return min(smaxK(-1.0, smaxK(-1.0, -1.0, kk), kk), -0.01); }
 
 [numthreads(8, 8, 4)]
 void Bake(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
@@ -44,31 +51,41 @@ void Bake(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint gi : SV_G
     gMaskP = uint4(gsMask[0], gsMask[1], gsMask[2], gsMask[3]);
     gMaskL = gMaskP;
     if (any((float3)id >= _GridN)) return;
+    float4 A = float4(emptyS(), 0.0, 0.0, 0.0), B = 0;   // no element near this block: empty air (exactly as coarseAt gives it)
     float3 p = _BoxMin + ((float3)id + 0.5) * cell;
-    float4 A, B;
-    coarseAt(p, A, B);
+    if (any(gMaskP != 0u)) coarseAt(p, A, B);
     _OutA[id] = A;
     _OutB[id] = B;
 }
 
 // coarse occupancy: per block the largest shape value of the cells with smoke, including one cell around it (the
-// trilinear footprint); the ray march jumps over blocks without smoke in one step
-[numthreads(4, 4, 4)]
-void Coarse(uint3 id : SV_DispatchThreadID)
+// trilinear footprint); the ray march jumps over blocks without smoke in one step. One thread group per block: the
+// 10x10x10 cells are read in parallel (two per thread) and reduced in shared memory (a float as an ordered uint).
+groupshared uint gsMax;
+uint orderedBits(float f) { uint u = asuint(f); return (u & 0x80000000u) != 0u ? ~u : (u | 0x80000000u); }
+float fromOrdered(uint u) { return asfloat((u & 0x80000000u) != 0u ? (u & 0x7fffffffu) : ~u); }
+
+[numthreads(8, 8, 8)]
+void Coarse(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
 {
-    if (any((float3)id >= _CoarseN)) return;
+    if (gi == 0u) gsMax = orderedBits(-1.0);
+    GroupMemoryBarrierWithGroupSync();
     int3 n = (int3)_GridN - 1;
-    int3 c0 = (int3)id * 8 - 1;
+    int3 c0 = (int3)gid * 8 - 1;
     float m = -1.0;
-    [loop] for (int z = 0; z < 10; z++)
-        [loop] for (int y = 0; y < 10; y++)
-            [loop] for (int x = 0; x < 10; x++)
-            {
-                int3 c = clamp(c0 + int3(x, y, z), 0, n);
-                float4 a = _GridA.Load(int4(c, 0));
-                if (a.y > 0.0) m = max(m, a.x);
-            }
-    _OutC[id] = m;
+    [unroll] for (uint k = 0u; k < 2u; k++)
+    {
+        uint j = gi + k * 512u;
+        if (j < 1000u)
+        {
+            int3 c = clamp(c0 + int3(j % 10u, (j / 10u) % 10u, j / 100u), 0, n);
+            float4 a = _GridA.Load(int4(c, 0));
+            if (a.y > 0.0) m = max(m, a.x);
+        }
+    }
+    InterlockedMax(gsMax, orderedBits(m));
+    GroupMemoryBarrierWithGroupSync();
+    if (gi == 0u && all((float3)gid < _CoarseN)) _OutC[gid] = fromOrdered(gsMax);
 }
 
 [numthreads(4, 4, 4)]
@@ -77,6 +94,11 @@ void Light(uint3 id : SV_DispatchThreadID)
     if (any((float3)id >= _LightN)) return;
     float3 cell = (_BoxMax - _BoxMin) / _LightN;
     float3 p = _BoxMin + ((float3)id + 0.5) * cell;
+    float gI = glowAt(p);   // firelight, stored as I/(1+I)
+    // far outside the smoke the ray march never reads the light (it only lights samples in the smoke, and their trilinear
+    // footprint reaches one cell further): no shadow rays there
+    float4 A0 = gridA(p);
+    if (A0.x < -0.6) { _OutL[id] = float4(1.0, 0.32, 1.0, gI / (1.0 + gI)); return; }
     float od = 0.0;
     int nss = (int)_ShadowSteps;
     [loop] for (int s = 1; s <= nss; s++) od += densLightGrid(p + _SunDir * (_ShadowLen * s));
@@ -85,6 +107,39 @@ void Light(uint3 id : SV_DispatchThreadID)
     float Tms = exp(-odS * 0.25) * 0.22 + exp(-odS * 0.06) * 0.1;
     // sky light from above (the part from the side, towards the camera, adds the ray march: the grid does not know the view)
     float odUp = 2.0 * densLightGrid(p + _Up * (_ShadowLen * 2.5));
-    float gI = glowAt(p);   // firelight, stored as I/(1+I)
     _OutL[id] = float4(Ts, Tms, exp(-odUp * _Extinction * _ShadowLen * 0.5), gI / (1.0 + gI));
+}
+
+// jet grid: cell centres p = corner + edges x (index + 0.5) / cells; each thread group collects the elements whose hull
+// touches the sphere around its block
+[numthreads(8, 8, 4)]
+void BakeJet(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
+{
+    if (gi < 4) gsMask[gi] = 0u;
+    GroupMemoryBarrierWithGroupSync();
+    float3 f0 = float3(gid * uint3(8, 8, 4)) / _JetN;
+    float3 fh = float3(8.0, 8.0, 4.0) / _JetN * 0.5;
+    float3 fc = f0 + fh;
+    float3 bc = _JetO + _JetU * fc.x + _JetV * fc.y + _JetW * fc.z;
+    float br = length(_JetU) * fh.x + length(_JetV) * fh.y + length(_JetW) * fh.z;
+    if (gi < 128 && (float)gi < _Count)
+    {
+        float4 bs = _PtsD[gi];
+        if (bs.w > 0.0)
+        {
+            float3 q = bs.xyz - bc;
+            float rr = bs.w + br;
+            if (dot(q, q) <= rr * rr) InterlockedOr(gsMask[gi >> 5], 1u << (gi & 31u));
+        }
+    }
+    GroupMemoryBarrierWithGroupSync();
+    gMaskP = uint4(gsMask[0], gsMask[1], gsMask[2], gsMask[3]);
+    gMaskL = gMaskP;
+    if (any((float3)id >= _JetN)) return;
+    float3 f = ((float3)id + 0.5) / _JetN;
+    float3 p = _JetO + _JetU * f.x + _JetV * f.y + _JetW * f.z;
+    float4 A = float4(emptyS(), 0.0, 0.0, 0.0), B = 0;
+    if (any(gMaskP != 0u)) coarseAt(p, A, B);
+    _OutA[id] = A;
+    _OutB[id] = B;
 }

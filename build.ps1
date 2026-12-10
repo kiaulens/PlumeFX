@@ -39,6 +39,9 @@ if ($Shaders) {
     & $UnityExe -batchmode -quit -projectPath $project -executeMethod BuildBundles.Build -logFile $log | Out-Null
     $bundle = Join-Path $project 'Build\plumefx.shaders'
     if ($LASTEXITCODE -ne 0 -or -not (Select-String -Path $log -Pattern 'PLUMEFX_BUILD_DONE' -Quiet)) { throw "Shader build failed, see $log" }
+    # Unity still builds the bundle when a shader does not compile (it would draw nothing in the game)
+    $shaderErrors = Select-String -Path $log -Pattern '(Shader|Compute shader).* error'
+    if ($shaderErrors) { $shaderErrors | ForEach-Object { Write-Host $_.Line }; throw "Shader errors, see $log" }
     Copy-Item -Force $bundle (Join-Path $root 'GameData\PlumeFX\Shaders\plumefx.shaders')
     Write-Host "Built shader bundle"
 }

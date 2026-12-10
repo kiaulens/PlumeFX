@@ -480,6 +480,10 @@ void flameAt(float3 p, out float3 em, out float sig)
 // The ray march adds the fine structure (erosion noise) per sample; the grid only carries shapes of a few cells and up.
 Texture3D<float4> _GridA, _GridB, _GridL;
 Texture3D<float> _GridC;   // coarse occupancy (blocks of 8x8x8 cells): largest shape value, -1 = no smoke
+// jet grid: the region of the narrow jet at the nozzle (_FineA/_FineB/_FineR) baked finely, in a box along the jet axis
+// (corner _JetO, edges along the axes; _JetUi/_JetVi/_JetWi = edge / length^2: dot(p - _JetO, _JetUi) = 0..1), layout as A and B
+Texture3D<float4> _JetA, _JetB;
+float3 _JetO, _JetUi, _JetVi, _JetWi;
 SamplerState pfx_linear_clamp_sampler;
 float3 _BoxInv;    // 1 / box size (m)
 float4 _Glow[4];   // firelight of the flames: xyz start, w strength
@@ -560,16 +564,9 @@ float noiseLod(float foot, float k) { return log2(max(foot * k * 64.0, 1.0)); }
 // second octave only while a pixel can still resolve it (further away it filters out to the mean anyway)
 float noiseN2(float3 q, float l) { return PFX_NOISE_LOD(q, l).r * 0.75 + (l < 1.0 ? PFX_NOISE_LOD(q * 2.3 + 0.31, l + 1.2).r : _NoiseMean) * 0.25; }
 
-float densityGrid(float3 p, float foot, out float nOut, out float sOut)
+// the part per sample: the fine erosion noise of the noise domains present (shares from grid B) on the shape from grid A
+float densityAB(float4 A, float4 B, float3 p, float foot, out float nOut)
 {
-    nOut = 0.5;
-    float3 uvw = (p - _BoxMin) * _BoxInv;
-    float4 A = _GridA.SampleLevel(pfx_linear_clamp_sampler, uvw, 0);
-    sOut = A.y > 0.0 ? A.x : -1.0;   // shape value: close to the smoke above about -0.2 (step control)
-    if (A.x <= 0.0 || A.y <= 0.0) return 0.0;
-    // debugging (cost analysis): 10 = grid A only, 8 = without the noise fetches
-    if (abs(_PFXDebug - 10.0) < 0.5) return smoothstep(0.0, 0.15, saturate(A.x * 2.0) - 0.5 * _Erosion) * A.y;
-    float4 B = _GridB.SampleLevel(pfx_linear_clamp_sampler, uvw, 0);
     float wC = B.x, wY = B.y, wJ = B.z, wB = saturate(1.0 - wC - wY - wJ);
     if (abs(_PFXDebug - 8.0) < 0.5) { wC = 0.0; wY = 0.0; wJ = 0.0; wB = 0.0; }
     float n = 0.0, wSum = 0.0, w2 = 0.0, n1;
@@ -605,6 +602,32 @@ float densityGrid(float3 p, float foot, out float nOut, out float sOut)
     nOut = n;
     float shape = saturate(A.x * 2.0);
     return smoothstep(0.0, lerp(0.18, 0.08, A.w), shape - (1.0 - n) * (_Erosion + A.z)) * A.y;
+}
+
+float densityGrid(float3 p, float foot, out float nOut, out float sOut)
+{
+    nOut = 0.5;
+    float3 uvw = (p - _BoxMin) * _BoxInv;
+    float4 A = _GridA.SampleLevel(pfx_linear_clamp_sampler, uvw, 0);
+    sOut = A.y > 0.0 ? A.x : -1.0;   // shape value: close to the smoke above about -0.2 (step control)
+    if (A.x <= 0.0 || A.y <= 0.0) return 0.0;
+    // debugging (cost analysis): 10 = grid A only, 8 = without the noise fetches
+    if (abs(_PFXDebug - 10.0) < 0.5) return smoothstep(0.0, 0.15, saturate(A.x * 2.0) - 0.5 * _Erosion) * A.y;
+    float4 B = _GridB.SampleLevel(pfx_linear_clamp_sampler, uvw, 0);
+    return densityAB(A, B, p, foot, nOut);
+}
+
+// the same from the jet grid (region of the narrow jet at the nozzle)
+float densityJet(float3 p, float foot, out float nOut, out float sOut)
+{
+    nOut = 0.5;
+    float3 d = p - _JetO;
+    float3 uvw = float3(dot(d, _JetUi), dot(d, _JetVi), dot(d, _JetWi));
+    float4 A = _JetA.SampleLevel(pfx_linear_clamp_sampler, uvw, 0);
+    sOut = A.y > 0.0 ? A.x : -1.0;
+    if (A.x <= 0.0 || A.y <= 0.0) return 0.0;
+    float4 B = _JetB.SampleLevel(pfx_linear_clamp_sampler, uvw, 0);
+    return densityAB(A, B, p, foot, nOut);
 }
 
 // density for light and shadow from grid A: soft, without the erosion threshold (as densityLight)

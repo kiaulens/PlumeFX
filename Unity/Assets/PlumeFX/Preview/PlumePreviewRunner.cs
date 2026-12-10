@@ -41,6 +41,11 @@ namespace PlumeFX
             if (!string.IsNullOrEmpty(efb)) float.TryParse(efb, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out Cfg.flameBoost);
             string efr = Environment.GetEnvironmentVariable("PFX_FIRE");
             if (!string.IsNullOrEmpty(efr)) float.TryParse(efr, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out Cfg.fire);
+            // temporal accumulation: PFX_TEMPORAL=0 off; PFX_TSTEP, PFX_TAIR step factors, PFX_TWEIGHT share of the new frame
+            if (Environment.GetEnvironmentVariable("PFX_TEMPORAL") == "0") Cfg.temporal = false;
+            PlumeSystem.TemporalStep = EnvFloat("PFX_TSTEP", PlumeSystem.TemporalStep);
+            PlumeSystem.TemporalAirStep = EnvFloat("PFX_TAIR", PlumeSystem.TemporalAirStep);
+            PlumeSystem.TemporalWeight = EnvFloat("PFX_TWEIGHT", PlumeSystem.TemporalWeight);
             SmokeType.Init();
 
             // ---------- scene ----------
@@ -170,6 +175,8 @@ namespace PlumeFX
                         if (!wantShot) { nRen++; maxRen = Math.Max(maxRen, swRen.Elapsed.TotalMilliseconds - t0); }
                         sys.forceAll = false;
                         v.cam.targetTexture = rtx;
+                        // still: the temporal history starts again and averages a few frames of this moment
+                        if (wantShot && Cfg.temporal) { sys.ResetHistory(v.cam); for (int k = 0; k < 12; k++) v.cam.Render(); }
                         swGpu.Reset(); swGpu.Start();
                         v.cam.Render();
                         RenderTexture.active = rtx;
