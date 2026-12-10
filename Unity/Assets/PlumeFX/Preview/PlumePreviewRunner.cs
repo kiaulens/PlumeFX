@@ -44,11 +44,11 @@ namespace PlumeFX
             SmokeType.Init();
 
             // ---------- scene ----------
-            // PFX_TRENCH=1: the measured KSC pad with flame trenches; PFX_BOOST=4: four boosters (default one); PFX_SUNEL: sun
-            // elevation in degrees; PFX_NOZD (m), PFX_THRUST (kN per booster), PFX_ACC (m/s^2), PFX_HOLD (s on the ground),
-            // PFX_BURN (burn time in s)
+            // PFX_PAD=1..3: the KSC launch pad at that level as measured in game (0 = a plain round pad; PFX_TRENCH=1, the
+            // older switch, is level 3); PFX_BOOST=4: four boosters (default one); PFX_SUNEL: sun elevation in degrees;
+            // PFX_NOZD (m), PFX_THRUST (kN per booster), PFX_ACC (m/s^2), PFX_HOLD (s on the ground), PFX_BURN (burn time in s)
             PreviewScene scene = new PreviewScene();
-            scene.trenchMode = Environment.GetEnvironmentVariable("PFX_TRENCH") == "1";
+            scene.padLevel = (int)EnvFloat("PFX_PAD", Environment.GetEnvironmentVariable("PFX_TRENCH") == "1" ? 3f : 0f);
             scene.boosters = (int)EnvFloat("PFX_BOOST", 1f);
             scene.sunElevation = EnvFloat("PFX_SUNEL", scene.sunElevation);
             scene.nozD = EnvFloat("PFX_NOZD", scene.nozD);

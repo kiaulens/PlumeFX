@@ -38,7 +38,7 @@ Environment variables for the scene:
 | Variable | Meaning |
 |----------|---------|
 | `PFX_BOOST=4` | Four boosters around a core instead of one booster. |
-| `PFX_TRENCH=1` | Launch pad modelled on the KSC: raised pad with flame trenches whose exits lie 11.5 m north and south. |
+| `PFX_PAD=1..3` | The KSC launch pad at that level as measured in game (1: flat, no trenches; 2: 2.2 m high, trenches north, east and south; 3: 4.7 m high, trenches north and south). Default 0: a plain round pad. `PFX_TRENCH=1` is the older name for level 3. |
 | `PFX_NOZD`, `PFX_THRUST` | Nozzle diameter (m) and thrust per booster (kN). |
 | `PFX_ACC` | Thrust acceleration in m/s² (e.g. 11.5 for a slow launch). |
 | `PFX_HOLD` | Seconds the rocket stays on the pad with engines running. |
@@ -61,7 +61,13 @@ An interactive version of the preview for tuning the look: the launch plays live
 `GameData/PlumeFX/Settings.cfg` has a slider (changes re-simulate the launch up to the current time), a reference photo
 from `References/` (repository root) shows beside or over the view, **Measure** renders the view with and without the
 smoke and reports what the smoke costs per frame, **Save** writes the values back into Settings.cfg (comments and
-layout stay). The scene (one or four boosters, the KSC pad with flame trenches, thrust, wind, sun) is set in the panel.
+layout stay). The scene (launch pad: plain or the KSC pad at level 1-3, one or four boosters, thrust, wind, sun) is set
+in the panel.
+
+The KSC pads come from in-game surveys of KSPTestHarness (`Scenarios/PadSurvey.cfg`, action `survey`): `Tools/pad_import.py
+<survey folder> ksc_L<level>` writes `Assets/PlumeFX/Preview/Resources/PlumeFXPads/ksc_L<level>.bytes` (height field on
+a 1 m grid, x east, z north, terrain at 0, and KSP's trench smoke emitters, which the preview hands to the core as the
+plugin does).
 
 ```bash
 "C:/Program Files/Unity/Hub/Editor/2019.4.18f1/Editor/Unity.exe" -batchmode -quit -projectPath Unity -executeMethod BuildViewer.Build -logFile Unity/build_viewer.log

@@ -10,6 +10,8 @@
   The setting `stockPadSmoke` is now called `stockSurfaceFX`; the old name still works.
 - Ground cloud: on a pad with flame trenches the smoke that flows over the pad only goes out to the trench sides.
   Before, a part of it also went to the closed sides, e.g. onto the ramp west of the KSC pad at level 2 and 3.
+- Preview and viewer: the KSC launch pad at levels 1-3 as measured in game (height field and trench exits),
+  selectable in the viewer; `PFX_PAD=1..3` for the batch preview.
 
 ## 1.0.0 (2026-10-05)
 

@@ -45,7 +45,7 @@ namespace PlumeFX
         float orbitYaw = -60f, orbitPitch = 10f, orbitDist = 250f;
 
         // the scene (viewer only; default: the Learstar test in game, four Kickbacks from the KSC pad)
-        bool trench = true;
+        int padLevel = 2;   // the KSC pad at level 2 (trenches north, east and south)
         int boosters = 4;
         float nozD = 1.18f, thrustK = 670f, accel = 13.5f, hold, burn = 60f, sunEl = 38f, wind = 2.75f;
 
@@ -119,7 +119,7 @@ namespace PlumeFX
             if (sys != null) { sys.Dispose(); sys = null; }
             if (scene != null) scene.Destroy();
             scene = new PreviewScene();
-            scene.trenchMode = trench;
+            scene.padLevel = padLevel;
             scene.boosters = boosters;
             scene.nozD = nozD;
             scene.thrustK = thrustK;
@@ -474,8 +474,11 @@ namespace PlumeFX
 
             if (Fold("Scene (viewer only)"))
             {
-                bool tr = GUILayout.Toggle(trench, new GUIContent("KSC pad with flame trenches", "the pad as measured in game: trench exits 11.5 m north and south"));
-                if (tr != trench) { trench = tr; Changed(true); }
+                GUILayout.BeginHorizontal();
+                GUILayout.Label(new GUIContent("launch pad", "the KSC launch pad as measured in game - level 1: flat, no flame trenches; level 2: 2.2 m high, trenches north, east and south; level 3: 4.7 m high, trenches north and south. flat: a plain round pad"), GUILayout.Width(130));
+                int pl = GUILayout.Toolbar(padLevel, PreviewScene.PadNames, GUILayout.Width(185));
+                if (pl != padLevel) { padLevel = pl; Changed(true); }
+                GUILayout.EndHorizontal();
                 GUILayout.BeginHorizontal();
                 GUILayout.Label("boosters", GUILayout.Width(130));
                 int b = GUILayout.Toolbar(boosters == 1 ? 0 : 1, new[] { "1", "4" }, GUILayout.Width(185)) == 0 ? 1 : 4;

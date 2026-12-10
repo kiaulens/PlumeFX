@@ -1,7 +1,8 @@
 // PlumeFX - the preview scene, shared by the batch preview (PlumePreviewRunner) and the interactive viewer (PlumeViewer):
-// ground, launch pad (optionally the measured KSC pad with flame trenches), sun, a rocket with one or four boosters, its
-// trajectory, the plume input per step (as the plugin builds it) and the named camera views.
+// ground, launch pad (a plain round pad or the KSC launch pad at level 1-3 as measured in game), sun, a rocket with one or
+// four boosters, its trajectory, the plume input per step (as the plugin builds it) and the named camera views.
 using System.Collections.Generic;
+using System.IO;
 using UnityEngine;
 
 namespace PlumeFX
@@ -9,17 +10,19 @@ namespace PlumeFX
     internal class PreviewScene
     {
         public const float R = 600000f;          // Kerbin radius
-        // trenchMode: launch pad like the KSC (measured in game, log line "Ground cloud created"): the jet hits the pad 11.3 m
-        // below the nozzles (the rocket stands on a mount that the ground probe does not see). The pad lies 4.8 m above
-        // the terrain (along up to 15 m, across from -15 to +22 m, then a slope up to +60 m), the trench exits lie 11.5 m
-        // north and south (+-Z) at pad height
-        public const float PadTop = 4.8f;
-        public const float MountTop = 15.4f;     // launch mount (visual only): the nozzles 11.3 m above the pad
+        // On a KSC pad the nozzles of the in-game test rocket (Learstar A1) are 11.3 m above the deck it stands on (the
+        // jet hits the deck that far below; the rocket hangs in its clamps, drawn as a dark mount)
+        public const float NozzleAbovePad = 11.3f;
+        public static readonly string[] PadNames = { "flat", "KSC 1", "KSC 2", "KSC 3" };
         public static readonly string[] Views = { "side", "chase", "top", "below", "near", "padclose", "nozzle", "far", "orbit", "spectator",
                                                   "trench", "wide", "shadow", "front", "behind", "launch", "behindhigh" };
 
         // settings: the runner takes them from its PFX_* environment variables, the viewer from its panel
-        public bool trenchMode;
+        // padLevel 0: a round pad 0.6 m high on flat ground. 1-3: the KSC launch pad at that level, as measured in game
+        // (KSPTestHarness survey, converted by Tools/pad_import.py into Resources/PlumeFXPads/ksc_L<level>.bytes): height
+        // field on a 1 m grid (x east, z north) and KSP's flame-trench smoke emitters - level 1 has no trenches, level 2
+        // exits north, east and south (two emitters each north and south), level 3 north and south.
+        public int padLevel;
         public int boosters = 1;
         public float nozD = 0.95f;               // nozzle exit (bell 1.0 m), measured from the part geometry in game
         public float thrustK = 250f;             // kN per booster
@@ -39,13 +42,94 @@ namespace PlumeFX
 
         public Vector3 SunW { get { return -sun.transform.forward; } }
 
+        class Pad
+        {
+            public int half, n;
+            public float step, deck, maxH;
+            public float[] h;
+            public byte[] surface;
+            public readonly List<Vector3> emitters = new List<Vector3>();
+        }
+        Pad pad;
+
+        // height of the deck under the rocket above the terrain
+        public float DeckTop { get { return pad != null ? pad.deck : 0.6f; } }
+
+        static Pad LoadPad(int level)
+        {
+            TextAsset ta = Resources.Load<TextAsset>("PlumeFXPads/ksc_L" + level);
+            if (ta == null) { Debug.LogError("PlumeFX preview: pad file PlumeFXPads/ksc_L" + level + " missing"); return null; }
+            using (BinaryReader r = new BinaryReader(new MemoryStream(ta.bytes)))
+            {
+                if (new string(r.ReadChars(8)) != "PFXPAD01") { Debug.LogError("PlumeFX preview: not a pad file"); return null; }
+                Pad p = new Pad();
+                p.half = r.ReadInt32();
+                p.step = r.ReadSingle();
+                p.deck = r.ReadSingle();
+                int ne = r.ReadInt32();
+                for (int i = 0; i < ne; i++) p.emitters.Add(new Vector3(r.ReadSingle(), r.ReadSingle(), r.ReadSingle()));
+                p.n = 2 * p.half + 1;
+                p.h = new float[p.n * p.n];
+                for (int i = 0; i < p.h.Length; i++) { p.h[i] = r.ReadInt16() * 0.01f; p.maxH = Mathf.Max(p.maxH, p.h[i]); }
+                p.surface = r.ReadBytes(p.n * p.n);
+                return p;
+            }
+        }
+
+        // ground height at (x, z): the pad's height field (bilinear), else the plain pad / flat terrain
         public float PadHeight(float x, float z)
         {
-            if (!trenchMode) return 0.6f;
-            if (Mathf.Abs(z) > 15f) return 0f;
-            if (x >= -15f && x <= 22f) return PadTop;
-            if (x > 22f && x < 60f) return PadTop * (1f - (x - 22f) / 38f);
-            return 0f;
+            if (pad == null) return 0.6f;
+            float gx = x / pad.step + pad.half, gz = z / pad.step + pad.half;
+            if (gx < 0f || gz < 0f || gx >= pad.n - 1 || gz >= pad.n - 1) return 0f;
+            int ix = (int)gx, iz = (int)gz;
+            float fx = gx - ix, fz = gz - iz;
+            int i = iz * pad.n + ix;
+            float a = Mathf.Lerp(pad.h[i], pad.h[i + 1], fx), b = Mathf.Lerp(pad.h[i + pad.n], pad.h[i + pad.n + 1], fx);
+            return Mathf.Lerp(a, b, fz);
+        }
+
+        // the height field as a mesh, grass and concrete from a small texture
+        GameObject PadMesh(Material template)
+        {
+            int n = pad.n;
+            Vector3[] v = new Vector3[n * n];
+            Vector2[] uv = new Vector2[n * n];
+            for (int iz = 0; iz < n; iz++)
+                for (int ix = 0; ix < n; ix++)
+                {
+                    int i = iz * n + ix;
+                    v[i] = new Vector3((ix - pad.half) * pad.step, pad.h[i], (iz - pad.half) * pad.step);
+                    uv[i] = new Vector2((ix + 0.5f) / n, (iz + 0.5f) / n);
+                }
+            int[] tri = new int[(n - 1) * (n - 1) * 6];
+            int k = 0;
+            for (int iz = 0; iz < n - 1; iz++)
+                for (int ix = 0; ix < n - 1; ix++)
+                {
+                    int i = iz * n + ix;
+                    tri[k++] = i; tri[k++] = i + n; tri[k++] = i + 1;
+                    tri[k++] = i + 1; tri[k++] = i + n; tri[k++] = i + n + 1;
+                }
+            Mesh mesh = new Mesh();
+            mesh.indexFormat = UnityEngine.Rendering.IndexFormat.UInt32;
+            mesh.vertices = v; mesh.uv = uv; mesh.triangles = tri;
+            mesh.RecalculateNormals();
+            Texture2D tex = new Texture2D(n, n, TextureFormat.RGB24, false);
+            tex.wrapMode = TextureWrapMode.Clamp;
+            Color grassC = new Color(0.33f, 0.45f, 0.2f), concreteC = new Color(0.6f, 0.6f, 0.6f);
+            Color[] px = new Color[n * n];
+            for (int i = 0; i < px.Length; i++) px[i] = pad.surface[i] != 0 ? concreteC : grassC;
+            tex.SetPixels(px); tex.Apply();
+            Material m = template != null ? new Material(template) : new Material(Shader.Find("Standard"));
+            m.color = Color.white;
+            m.mainTexture = tex;
+            m.SetFloat("_Glossiness", 0.08f);
+            GameObject go = new GameObject("Pad KSC " + padLevel); junk.Add(go);
+            go.AddComponent<MeshFilter>().sharedMesh = mesh;
+            go.AddComponent<MeshRenderer>().sharedMaterial = m;
+            go.transform.position = new Vector3(0f, 0.01f, 0f);   // just above the ground plane at the patch edge
+            return go;
         }
 
         void AddBox(Material m, Vector3 c, Vector3 size)
@@ -105,31 +189,27 @@ namespace PlumeFX
             GameObject ground = GameObject.CreatePrimitive(PrimitiveType.Plane); junk.Add(ground);
             ground.transform.localScale = new Vector3(3000f, 1f, 3000f);
             ground.GetComponent<Renderer>().sharedMaterial = grass;
-            if (trenchMode)
+            pad = padLevel >= 1 && padLevel <= 3 ? LoadPad(padLevel) : null;
+            if (pad != null)
             {
-                AddBox(concrete, new Vector3(3.5f, PadTop * 0.5f, 0f), new Vector3(37f, PadTop, 30f));                    // pad
-                GameObject sl = GameObject.CreatePrimitive(PrimitiveType.Cube); junk.Add(sl);                                // slope
-                float ang = Mathf.Atan2(PadTop, 38f);
-                sl.transform.position = new Vector3(41f + 0.3f * Mathf.Sin(ang), PadTop * 0.5f - 0.3f * Mathf.Cos(ang), 0f);
-                sl.transform.rotation = Quaternion.Euler(0f, 0f, -ang * Mathf.Rad2Deg);
-                sl.transform.localScale = new Vector3(Mathf.Sqrt(38f * 38f + PadTop * PadTop), 0.6f, 30f);
-                sl.GetComponent<Renderer>().sharedMaterial = concrete;
-                AddBox(dark, new Vector3(0f, (PadTop + MountTop) * 0.5f, 0f), new Vector3(7f, MountTop - PadTop, 7f));   // launch mount
+                PadMesh(standard);
+                float top = pad.deck + NozzleAbovePad - 0.5f;
+                AddBox(dark, new Vector3(0f, (pad.deck + top) * 0.5f, 0f), new Vector3(7f, top - pad.deck, 7f));   // the rocket's clamps (visual only)
             }
             else
             {
-                GameObject pad = GameObject.CreatePrimitive(PrimitiveType.Cylinder); junk.Add(pad);
-                pad.transform.localScale = new Vector3(60f, 0.6f, 60f);
-                pad.transform.position = new Vector3(0f, 0.6f, 0f);
-                pad.GetComponent<Renderer>().sharedMaterial = concrete;
-            }
-            // a few reference objects (water tower / tanks)
-            for (int i = 0; i < 3; i++)
-            {
-                GameObject tw = GameObject.CreatePrimitive(PrimitiveType.Cylinder); junk.Add(tw);
-                tw.transform.localScale = new Vector3(3f, 9f, 3f);
-                tw.transform.position = new Vector3((trenchMode ? 62f : 40f) + i * 9f, 9f, 35f - i * 30f);
-                tw.GetComponent<Renderer>().sharedMaterial = metal;
+                GameObject disc = GameObject.CreatePrimitive(PrimitiveType.Cylinder); junk.Add(disc);
+                disc.transform.localScale = new Vector3(60f, 0.6f, 60f);
+                disc.transform.position = new Vector3(0f, 0.6f, 0f);
+                disc.GetComponent<Renderer>().sharedMaterial = concrete;
+                // a few reference objects (water tower / tanks)
+                for (int i = 0; i < 3; i++)
+                {
+                    GameObject tw = GameObject.CreatePrimitive(PrimitiveType.Cylinder); junk.Add(tw);
+                    tw.transform.localScale = new Vector3(3f, 9f, 3f);
+                    tw.transform.position = new Vector3(40f + i * 9f, 9f, 35f - i * 30f);
+                    tw.GetComponent<Renderer>().sharedMaterial = metal;
+                }
             }
 
             // rocket: core stage + boosters (one central booster, or four around the core as in the in-game test)
@@ -167,7 +247,7 @@ namespace PlumeFX
 
         public void ResetFlight()
         {
-            baseY = trenchMode ? MountTop + 0.2f : 1.2f;
+            baseY = pad != null ? pad.deck + NozzleAbovePad - 0.5f : 1.2f;   // the nozzle exits 0.5 m above the rocket's base
             pos = new Vector3(0f, baseY, 0f);
             vel = Vector3.zero;
             pitch = 0f;
@@ -175,20 +255,27 @@ namespace PlumeFX
             rocket.position = pos;
         }
 
-        // The ground the jet hits: the pad, or the height field of the KSC pad
+        // The ground the jet hits: the plain pad, or the height field of the KSC pad
         public bool GroundHit(Vector3 from, Vector3 dir, float range, out Vector3 hit, out float dist)
         {
             hit = Vector3.zero; dist = 0f;
             if (dir.y >= -0.05f) return false;
-            if (!trenchMode)
+            if (pad == null)
             {
                 if (from.y <= 0f) return false;
                 float d = (from.y - 0.6f) / -dir.y;
                 if (d > range) return false;
                 hit = from + dir * d; dist = d; return true;
             }
-            // sample the height field (from just above the pad, 0.25 m steps), then refine
-            float t0 = from.y > PadTop + 1f ? (from.y - PadTop - 1f) / -dir.y : 0f;
+            if (dir.y < -0.9999f)
+            {
+                // straight down (the cloud's ground probes): read the height field
+                float hy = PadHeight(from.x, from.z);
+                if (from.y < hy || from.y - hy > range) return false;
+                dist = from.y - hy; hit = new Vector3(from.x, hy, from.z); return true;
+            }
+            // sample the height field (from just above its highest point, 0.25 m steps), then refine
+            float t0 = from.y > pad.maxH + 1f ? (from.y - pad.maxH - 1f) / -dir.y : 0f;
             float prev = t0;
             for (float tt = t0; tt <= range; tt += 0.25f)
             {
@@ -238,7 +325,7 @@ namespace PlumeFX
             foreach (Transform nz in nozzles) spread = Mathf.Max(spread, Vector3.ProjectOnPlane(nz.position - pin.emitW, pin.dir).magnitude);
             pin.spread = spread;
             foreach (Transform nz in nozzles) { pin.nozW.Add(nz.position); pin.nozD.Add(d); }
-            if (trenchMode) { pin.trenchW.Add(new Vector3(0f, PadTop - 0.3f, 11.5f)); pin.trenchW.Add(new Vector3(0f, PadTop - 0.3f, -11.5f)); }
+            if (pad != null) pin.trenchW.AddRange(pad.emitters);   // KSP's trench smoke emitters, as the plugin gets them
             pin.tTot = thrustK * nozzles.Count;
             pin.rho = 1.225f * Mathf.Exp(-pos.y / 5600f);
             pin.hGround = pos.y;
@@ -307,7 +394,7 @@ namespace PlumeFX
                     break;
                 case "padclose":    // close to the pad: launch and jet on the ground
                     {
-                        float y0 = trenchMode ? PadTop : 0f;
+                        float y0 = DeckTop;
                         c.position = new Vector3(-22f, 5f + y0, -26f);
                         c.LookAt(new Vector3(0f, Mathf.Min(rpos.y - y0, 30f) * 0.6f + 3f + y0, 0f));
                         break;
