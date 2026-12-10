@@ -49,7 +49,10 @@ such as the Space Shuttle's.
 - While the jet hits the ground, smoke parcels shoot out with the jet's pressure. At the KSC pad they come out of the
   flame trenches as a flat, fast layer along the ground, then roll up into cauliflower towers at the head. The cloud
   grows by adding new parts, not by scaling up.
-- It forms a wedge: low near the pad, with tall towers further out. One trench side gets more smoke than the other,
+- It follows the pad's upgrade level: level 1 has no flame trenches (the cloud spreads all around), level 2 has
+  trenches to the north, east and south, level 3 to the north and south. The trench exits come from KSP's own pad,
+  so other launch sites with trenches work the same way.
+- It forms a wedge: low near the pad, with tall towers further out. One trench side gets more smoke than the others,
   at random for each launch.
 - The rocket stays visible: while it is low and the boosters burn, the jet keeps a clear zone around it.
 - After liftoff the cloud keeps growing for minutes, drifts with the surface wind and slowly thins out.

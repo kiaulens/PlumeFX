@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Ground cloud: every flame trench of the pad is used (up to four). The KSC pad at level 2 has trenches to the north,
+  east and south; before, only two of them got smoke. Level 1 (no trenches) and level 3 (north and south) as before.
+
 ## 1.0.0 (2026-10-05)
 
 First public release.

@@ -117,7 +117,7 @@ namespace PlumeFX
         public float v0;                  // initial momentum: once the parcel has lost enough of it, it rolls up (the head towers up)
         public float roll;                // 0 = flat, fast layer .. 1 = rolled up (billow, tower further out)
         public float capF = 1f, sqF = 1f, growF = 1f;   // random per parcel: final size, tower shape, growth
-        public int stream, seq;           // stream (0/1 = trench exit, 2+ = direction from the impact) and order within it
+        public int stream, seq;           // stream (0..MaxExits-1 = trench exit, MaxExits+ = direction from the impact) and order within it
         public Lobe into;                 // merges into this parcel
         public bool dead;
         // terrain: the parcel lies on the visible ground (pad, terrain), not in the flame shaft under the pad
@@ -132,10 +132,11 @@ namespace PlumeFX
     {
         public Vector3 centerL, upL, e1L, e2L, hitNowL;
         public float age, M, R, Rmax, feedS, rJet, tLeave, life, densBase, gNoz;
+        public const int MaxExits = 4;                             // flame trenches per pad (KSC: none, three or two by level)
         public int nExit;                                          // flame trenches: exits in use (0 = none found)
-        public Vector3[] exitL = new Vector3[2], exitDir = new Vector3[2];
+        public Vector3[] exitL = new Vector3[MaxExits], exitDir = new Vector3[MaxExits];
         public float exitDist;
-        public float[] emitAcc = new float[3];
+        public float[] emitAcc = new float[MaxExits + 1];          // per trench exit, the last one for the radial parcels
         public int seqNext, radialK;
         public float radialPhase = UnityEngine.Random.value * 6.2832f;
         public bool feeding, dead;
@@ -144,8 +145,8 @@ namespace PlumeFX
         public float clearC;              // 0..1: clear zone around the rocket (the jet blows the smoke aside while it is low)
         // random per launch (not exaggerated): reach, height of the towers, width of the fan; per trench side the strength
         public float reachF = 1f, heightF = 1f, widthF = 1f;
-        public float[] exitF = new float[] { 1f, 1f };    // per trench side: amount and momentum (one side dominates)
-        public float[] sideH = new float[] { 1f, 1f };    // per trench side: height of the towers
+        public float[] exitF = new float[] { 1f, 1f, 1f, 1f };    // per trench side: amount and momentum (one side dominates)
+        public float[] sideH = new float[] { 1f, 1f, 1f, 1f };    // per trench side: height of the towers
         public bool anyYoung;                             // young parcels present (shader: fine knobs)
         public Vector3 noiseK;
         public List<Lobe> lobes = new List<Lobe>();
@@ -268,7 +269,7 @@ namespace PlumeFX
         float lastRenderTime = -1f;
         Vector3 lastWind;
         List<Lobe> lobeSel = new List<Lobe>();
-        int[] stCnt = new int[10], stMin = new int[10], stMax = new int[10];
+        int[] stCnt = new int[GroundCloud.MaxExits + 8], stMin = new int[GroundCloud.MaxExits + 8], stMax = new int[GroundCloud.MaxExits + 8];
         static float LobePrio(Lobe L) { return (L.Streaming ? 1000f : 0f) + L.r - (L.into != null ? 500f : 0f); }
         const float SMOOTHK = 0.4f;       // soft union of the billows (fraction of the radius)
         const float WARP = 0.5f;         // displacement of space in the ground cloud (x billow radius): billow shapes without detached pieces
@@ -797,8 +798,8 @@ namespace PlumeFX
             else if (gc != null) gc.feeding = false;
         }
 
-        // Create the ground cloud: impact, orientation and the flame trenches (up to two exits: the farthest one and the one most
-        // opposite to it). The smoke parcels are only created while feeding (StepCloud).
+        // Create the ground cloud: impact, orientation and the flame trenches (every exit within reach; exits in about the
+        // same direction count as one). The smoke parcels are only created while feeding (StepCloud).
         GroundCloud CreateCloud(Vector3 hitL, List<Vector3> exitsL)
         {
             GroundCloud g = new GroundCloud();
@@ -812,35 +813,48 @@ namespace PlumeFX
             g.reachF = UnityEngine.Random.Range(0.85f, 1.2f);
             g.heightF = UnityEngine.Random.Range(0.85f, 1.25f);
             g.widthF = UnityEngine.Random.Range(0.85f, 1.2f);
-            // one trench side dominates (as in real launches: the big cloud on one side): amount 1.25-1.6 : 1 (the
-            // reach only a little - both sides stay long banks), plus higher towers; the weak side lower
-            int dom = UnityEngine.Random.value < 0.5f ? 0 : 1;
-            float q = Mathf.Sqrt(UnityEngine.Random.Range(1.25f, 1.6f));
-            g.exitF[dom] = q * UnityEngine.Random.Range(0.96f, 1.04f);
-            g.exitF[1 - dom] = UnityEngine.Random.Range(0.96f, 1.04f) / q;
-            g.sideH[dom] = UnityEngine.Random.Range(1.0f, 1.1f);
-            g.sideH[1 - dom] = UnityEngine.Random.Range(0.82f, 0.95f);
-            g.emitAcc[0] = g.emitAcc[1] = 0.999f;   // the first burst comes at once
             if (exitsL != null && exitsL.Count > 0)
             {
-                List<Vector3> dirs = new List<Vector3>(), pts = new List<Vector3>();
+                // KSP marks a wide trench exit with several emitters (KSC level 2: two each north and south): emitters
+                // within ~45 deg of each other are one exit, in their middle
+                List<Vector3> pts = new List<Vector3>();
+                List<int> cnt = new List<int>();
                 foreach (Vector3 e in exitsL)
                 {
                     Vector3 h = Vector3.ProjectOnPlane(e - hitL, g.upL);
-                    if (h.magnitude > 3f && h.magnitude < 250f) { dirs.Add(h); pts.Add(e); }
+                    if (h.magnitude <= 3f || h.magnitude >= 250f) continue;
+                    int same = -1;
+                    for (int i = 0; i < pts.Count; i++)
+                        if (Vector3.Dot(Vector3.ProjectOnPlane(pts[i] / cnt[i] - hitL, g.upL).normalized, h.normalized) > 0.7f) same = i;
+                    if (same < 0) { pts.Add(e); cnt.Add(1); }
+                    else { pts[same] += e; cnt[same]++; }
                 }
-                if (dirs.Count > 0)
+                List<Vector3> dirs = new List<Vector3>();
+                for (int i = 0; i < pts.Count; i++) { pts[i] /= cnt[i]; dirs.Add(Vector3.ProjectOnPlane(pts[i] - hitL, g.upL)); }
+                while (dirs.Count > GroundCloud.MaxExits)   // (no pad has that many: keep the farthest)
                 {
-                    int i1 = 0;
-                    for (int i = 1; i < dirs.Count; i++) if (dirs[i].magnitude > dirs[i1].magnitude) i1 = i;
-                    int i2 = i1; float most = 2f;
-                    for (int i = 0; i < dirs.Count; i++) { float dd = Vector3.Dot(dirs[i].normalized, dirs[i1].normalized); if (dd < most) { most = dd; i2 = i; } }
-                    g.nExit = most < 0.3f ? 2 : 1;   // only one side: everything goes there
-                    // emission direction per side slightly turned (+-7 deg): the two clouds are not mirror images
-                    g.exitL[0] = pts[i1]; g.exitDir[0] = RotH(g, dirs[i1].normalized, UnityEngine.Random.Range(-0.12f, 0.12f));
-                    g.exitL[1] = pts[i2]; g.exitDir[1] = RotH(g, dirs[i2].normalized, UnityEngine.Random.Range(-0.12f, 0.12f));
-                    g.exitDist = Mathf.Max(dirs[i1].magnitude, g.nExit == 2 ? dirs[i2].magnitude : 0f);
+                    int near = 0;
+                    for (int i = 1; i < dirs.Count; i++) if (dirs[i].magnitude < dirs[near].magnitude) near = i;
+                    dirs.RemoveAt(near); pts.RemoveAt(near);
                 }
+                g.nExit = dirs.Count;
+                for (int i = 0; i < g.nExit; i++)
+                {
+                    // emission direction per side slightly turned (+-7 deg): the clouds are not mirror images
+                    g.exitL[i] = pts[i];
+                    g.exitDir[i] = RotH(g, dirs[i].normalized, UnityEngine.Random.Range(-0.12f, 0.12f));
+                    g.exitDist = Mathf.Max(g.exitDist, dirs[i].magnitude);
+                }
+            }
+            // one trench side dominates (as in real launches: the big cloud on one side): amount 1.25-1.6 : 1 against
+            // each other side (the reach only a little - all sides stay long banks), plus higher towers; the others lower
+            int dom = UnityEngine.Random.Range(0, Mathf.Max(g.nExit, 1));
+            float q = Mathf.Sqrt(UnityEngine.Random.Range(1.25f, 1.6f));
+            for (int i = 0; i < GroundCloud.MaxExits; i++)
+            {
+                g.exitF[i] = (i == dom ? q : 1f / q) * UnityEngine.Random.Range(0.96f, 1.04f);
+                g.sideH[i] = i == dom ? UnityEngine.Random.Range(1.0f, 1.1f) : UnityEngine.Random.Range(0.82f, 0.95f);
+                g.emitAcc[i] = 0.999f;   // the first burst comes at once
             }
             // terrain around the impact into the log (heights above the impact point, along and across the trench)
             if (Cfg.debugLog && groundHit != null && bodyT != null)
@@ -850,7 +864,7 @@ namespace PlumeFX
                 string s = "Ground cloud created: trenches ";
                 if (g.nExit == 0) s += "none";
                 for (int e = 0; e < g.nExit; e++)
-                    s += (e > 0 ? ", " : "") + "d=" + Vector3.ProjectOnPlane(g.exitL[e] - hitL, g.upL).magnitude.ToString("F0") + " m h=" + Vector3.Dot(g.exitL[e] - hitL, g.upL).ToString("F1") + " m";
+                    s += (e > 0 ? ", " : "") + "d=" + Vector3.ProjectOnPlane(g.exitL[e] - hitL, g.upL).magnitude.ToString("F0") + " m h=" + Vector3.Dot(g.exitL[e] - hitL, g.upL).ToString("F1") + " m F=" + g.exitF[e].ToString("F2");
                 s += " | ground above impact along:";
                 for (int k = -8; k <= 8; k++) s += " " + (k * 10) + ":" + ProbeGround(g, hitL + a1 * (k * 10f)).ToString("F1");
                 s += " | across:";
@@ -1085,13 +1099,13 @@ namespace PlumeFX
         // With flame trenches only the trench streams build the high towers (long banks on both sides, as in real
         // launches); the smoke flowing over the pad from the impact all around stays a lower collar - otherwise, depending on
         // the view direction, a tall tower stands between viewer and rocket. Without trenches it is the whole cloud (ring).
-        static bool Apron(GroundCloud g, Lobe L) { return g.nExit > 0 && L.stream >= 2; }
+        static bool Apron(GroundCloud g, Lobe L) { return g.nExit > 0 && L.stream >= GroundCloud.MaxExits; }
 
         float CapAt(GroundCloud g, Lobe L, float rCap, float Rm)
         {
             float hz = Vector3.ProjectOnPlane(L.pos - g.centerL, g.upL).magnitude;
             float xN = hz / (0.9f * Rm);
-            float hS = L.stream < 2 ? g.sideH[L.stream] : 1f;
+            float hS = L.stream < GroundCloud.MaxExits ? g.sideH[L.stream] : 1f;
             bool apron = Apron(g, L);
             // the cloud keeps growing for a long time (~60 % larger after one and a half minutes): it drifts and spreads
             float ageF = 1f + 0.6f * Mathf.SmoothStep(0f, 1f, (L.age - 8f) / 90f);
@@ -1103,7 +1117,7 @@ namespace PlumeFX
         // shape of a calm parcel: flat at the pad, a tower further out (taller than wide); the collar stays flatter
         static float SqRest(GroundCloud g, Lobe L, float xN)
         {
-            float hS = L.stream < 2 ? g.sideH[L.stream] : 1f;
+            float hS = L.stream < GroundCloud.MaxExits ? g.sideH[L.stream] : 1f;
             float w = Mathf.SmoothStep(0f, 1f, (xN - 0.25f) / 0.85f);
             if (Apron(g, L)) return Mathf.Min(Mathf.Lerp(0.5f, 0.85f * g.heightF, w) * L.sqF, 0.95f);
             return Mathf.Min(Mathf.Lerp(0.5f, 1.25f * g.heightF * hS, w) * L.sqF, 1.4f);
@@ -1162,9 +1176,12 @@ namespace PlumeFX
             // ----- new parcels -----
             if (dtUT > 0f && S > 0.01f)
             {
+                // 16 parcels/s through the trenches in total, split by the strength of the exits
+                float sumF = 0f;
+                for (int e = 0; e < g.nExit; e++) sumF += g.exitF[e];
                 for (int e = 0; e < g.nExit; e++)
                 {
-                    g.emitAcc[e] += dtUT * 8f * burst * S * ft * g.exitF[e];
+                    g.emitAcc[e] += dtUT * 16f * burst * S * ft * g.exitF[e] / sumF;
                     while (g.emitAcc[e] >= 1f)
                     {
                         g.emitAcc[e] -= 1f;
@@ -1180,16 +1197,17 @@ namespace PlumeFX
                 }
                 // from the impact all around: directions evenly spread (golden angle), reaches scattered - one
                 // connected blanket instead of single clouds; without trenches this is the whole ground cloud
-                g.emitAcc[2] += dtUT * (g.nExit > 0 ? 9f : 12f) * S * (1f - 0.85f * ft);
-                while (g.emitAcc[2] >= 1f)
+                int ra = GroundCloud.MaxExits;
+                g.emitAcc[ra] += dtUT * (g.nExit > 0 ? 9f : 12f) * S * (1f - 0.85f * ft);
+                while (g.emitAcc[ra] >= 1f)
                 {
-                    g.emitAcc[2] -= 1f;
+                    g.emitAcc[ra] -= 1f;
                     g.radialK++;
                     float a = g.radialK * 2.39996f + UnityEngine.Random.Range(-0.3f, 0.3f) + g.radialPhase;
                     a -= 6.2832f * Mathf.Floor(a / 6.2832f);
                     Vector3 d = g.e1L * Mathf.Cos(a) + g.e2L * Mathf.Sin(a);
                     float v0 = Rm * (0.15f + 1.2f * UnityEngine.Random.value) * (0.25f + 0.75f * press) * S * g.reachF;
-                    AddParcel(g, 2 + (Mathf.FloorToInt(a / 0.7854f) & 7), g.hitNowL + d * (g.rJet * 0.5f) + up * (r0 * 0.2f), d * v0, r0 * 1.0f);
+                    AddParcel(g, GroundCloud.MaxExits + (Mathf.FloorToInt(a / 0.7854f) & 7), g.hitNowL + d * (g.rJet * 0.5f) + up * (r0 * 0.2f), d * v0, r0 * 1.0f);
                 }
             }
 
@@ -1239,7 +1257,7 @@ namespace PlumeFX
                 Vector3 vh = Vector3.ProjectOnPlane(L.vel, up);
                 float vz = Vector3.Dot(L.vel, up);
                 float sp = vh.magnitude;
-                vh *= Mathf.Exp(-dtUT / (L.stream < 2 ? 0.8f : 1.0f));
+                vh *= Mathf.Exp(-dtUT / (L.stream < GroundCloud.MaxExits ? 0.8f : 1.0f));
                 // after braking the cloud keeps spreading for a while: fanning out from the emission point (also sideways)
                 Vector3 ow = Vector3.ProjectOnPlane(L.pos - L.origin, up);
                 float ol = ow.magnitude;
@@ -1563,18 +1581,18 @@ namespace PlumeFX
                 if (lobeSel.Count > avail)
                 {
                     // only in an emergency (very many boosters): thin out the streams (every k-th by order, the ends always)
-                    for (int s = 0; s < 10; s++) { stCnt[s] = 0; stMin[s] = int.MaxValue; stMax[s] = int.MinValue; }
+                    for (int s = 0; s < stCnt.Length; s++) { stCnt[s] = 0; stMin[s] = int.MaxValue; stMax[s] = int.MinValue; }
                     foreach (Lobe L in lobeSel)
                     {
                         if (!L.Streaming) continue;
-                        int s = Mathf.Clamp(L.stream, 0, 9);
+                        int s = Mathf.Clamp(L.stream, 0, stCnt.Length - 1);
                         stCnt[s]++; stMin[s] = Mathf.Min(stMin[s], L.seq); stMax[s] = Mathf.Max(stMax[s], L.seq);
                     }
                     for (int i = lobeSel.Count - 1; i >= 0; i--)
                     {
                         Lobe L = lobeSel[i];
                         if (!L.Streaming) continue;
-                        int s = Mathf.Clamp(L.stream, 0, 9);
+                        int s = Mathf.Clamp(L.stream, 0, stCnt.Length - 1);
                         int kk = Mathf.Max(1, Mathf.CeilToInt(stCnt[s] / 5f));
                         if (L.seq != stMin[s] && L.seq != stMax[s] && L.seq % kk != 0) lobeSel.RemoveAt(i);
                     }
