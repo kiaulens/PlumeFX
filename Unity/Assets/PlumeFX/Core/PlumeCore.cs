@@ -170,8 +170,10 @@ namespace PlumeFX
         public MeshRenderer mr;           // only for the shadow (ShadowCaster pass); the smoke itself is drawn by the command buffer
         public Material mat;              // own material: the element arrays and light of this volume
         public bool visible;              // drawn this frame
+        public bool heavy;                // has the exact jet at the nozzle or flames: also pass 2 (the heavy rays)
         public float sortD;
         public RenderTexture gA, gB, gL;  // voxel grids (renderer v2): coarse density, noise shares, light
+        public RenderTexture gC;          // coarse occupancy (blocks of 8x8x8 cells) for jumping over empty air
         public int nx, ny, nz;            // cells of the grids
         public Vector3 noiseSeed;
         public float noiseScale;          // fixed from the first draw (old smoke: grows with the spreading)
@@ -300,7 +302,7 @@ namespace PlumeFX
             cube = cubeMesh;
             if (composite != null) compMat = new Material(composite);
             voxelCS = voxel;
-            if (voxelCS != null) { kBake = voxelCS.FindKernel("Bake"); kLight = voxelCS.FindKernel("Light"); }
+            if (voxelCS != null) { kBake = voxelCS.FindKernel("Bake"); kLight = voxelCS.FindKernel("Light"); kCoarse = voxelCS.FindKernel("Coarse"); }
             props.cs = voxelCS;
             Camera.onPreCull += OnPreCull;
         }
@@ -311,8 +313,8 @@ namespace PlumeFX
         // (coarser for far volumes), quantised to multiples of 8 so that a growing box does not reallocate every frame.
         public ComputeShader voxelCS;
         Texture3D noiseTex;
-        int kBake = -1, kLight = -1;
-        const float MaxCellsHost = 3500000f, MaxCellsOther = 150000f;
+        int kBake = -1, kLight = -1, kCoarse = -1;
+        const float MaxCellsHost = 3500000f, MaxCellsOther = 300000f;
         const long BakeCellsPerFrame = 2000000;   // optional rebuilds (old sections) per frame
 
         // the uniforms of a volume go to its material and, for baking, to the compute shader
@@ -358,13 +360,16 @@ namespace PlumeFX
 
         static void KillGrids(Volume v)
         {
-            Kill(v.gA); Kill(v.gB); Kill(v.gL);
-            v.gA = v.gB = v.gL = null;
+            Kill(v.gA); Kill(v.gB); Kill(v.gL); Kill(v.gC);
+            v.gA = v.gB = v.gL = v.gC = null;
         }
+
+        public bool skipBake;             // viewer measurement: keep the grids of the last bake
 
         void Bake(Volume v, float rRef, float rMin)
         {
             if (voxelCS == null || kBake < 0) return;
+            if (skipBake && v.gA != null) return;
             Vector3 S = v.boxS;
             // as fine as the budget allows, but no finer than half the smallest element (the noise adds the fine structure)
             float cell = Mathf.Clamp(rMin * 0.5f, 0.2f, 4f);
@@ -381,9 +386,12 @@ namespace PlumeFX
                 v.gA = Grid(x, y, z, "PlumeFX grid A", RenderTextureFormat.ARGBHalf);
                 v.gB = Grid(x, y, z, "PlumeFX grid B", RenderTextureFormat.ARGB32);
                 v.gL = Grid(x, y, z, "PlumeFX grid L", RenderTextureFormat.ARGB32);
+                v.gC = Grid((x + 7) / 8, (y + 7) / 8, (z + 7) / 8, "PlumeFX grid C", RenderTextureFormat.RHalf);
+                v.gC.filterMode = FilterMode.Point;
                 v.mat.SetTexture("_GridA", v.gA);
                 v.mat.SetTexture("_GridB", v.gB);
                 v.mat.SetTexture("_GridL", v.gL);
+                v.mat.SetTexture("_GridC", v.gC);
             }
             int lx = v.nx, ly = v.ny, lz = v.nz;
             v.mat.SetFloat("_GridCell", Mathf.Min(S.x / v.nx, Mathf.Min(S.y / v.ny, S.z / v.nz)));
@@ -397,6 +405,14 @@ namespace PlumeFX
             voxelCS.SetTexture(kLight, "_GridA", v.gA);
             voxelCS.SetTexture(kLight, "_OutL", v.gL);
             voxelCS.Dispatch(kLight, (lx + 3) / 4, (ly + 3) / 4, (lz + 3) / 4);
+            int cx = (v.nx + 7) / 8, cy = (v.ny + 7) / 8, cz = (v.nz + 7) / 8;
+            Vector4 coarseN = new Vector4(cx, cy, cz, 0f);
+            voxelCS.SetVector("_CoarseN", coarseN);
+            voxelCS.SetTexture(kCoarse, "_GridA", v.gA);
+            voxelCS.SetTexture(kCoarse, "_OutC", v.gC);
+            voxelCS.Dispatch(kCoarse, (cx + 3) / 4, (cy + 3) / 4, (cz + 3) / 4);
+            v.mat.SetVector("_CoarseN", coarseN);
+            v.mat.SetVector("_BlockSize", new Vector4(S.x / v.nx * 8f, S.y / v.ny * 8f, S.z / v.nz * 8f, 0f));
         }
 
         // ---------- drawing: command buffer on the camera, reduced resolution ----------
@@ -469,7 +485,8 @@ namespace PlumeFX
             foreach (Volume v in drawList)
             {
                 cb.SetGlobalMatrix(idW2O, v.go.transform.worldToLocalMatrix);
-                cb.Blit(Texture2D.whiteTexture, idLow, v.mat, 0);
+                cb.Blit(Texture2D.whiteTexture, idLow, v.mat, 0);                  // lean: rays far from jet and flames
+                if (v.heavy) cb.Blit(Texture2D.whiteTexture, idLow, v.mat, 2);     // the others, with jet and flames
             }
             cb.Blit(idLow, BuiltinRenderTextureType.CameraTarget, compMat, 1);
             cb.ReleaseTemporaryRT(idLow);
@@ -1099,12 +1116,14 @@ namespace PlumeFX
 
         // ---------- motion ----------
         // Young, open and near-camera volumes every frame; old, distant ones collect the time and catch up when recomputed
+        // simulated, rebuilt and baked every frame: sections near the camera and young ones must stay in step with their
+        // neighbours (rebuilt only every second frame, the overlap of two sections showed a seam in the column).
+        // The others catch up on their time when rebuilt, within the bake budget.
         static bool IsActive(Volume v)
         {
-            // every frame: the section being emitted, the jet and the young ground cloud; the rest (near the camera, young
-            // sections) every second frame within the bake budget
-            if (v.open || v.jet) return true;
-            return v.cloud != null && (v.cloud.feeding || v.cloud.age < 90f);
+            if (v.open || v.jet || v.nearCam) return true;
+            if (v.cloud != null && (v.cloud.feeding || v.cloud.age < 90f)) return true;
+            return v.newestAge < 8f && v.camDist < 3000f;
         }
 
         public void Simulate(float dtUT, float dt, Vector3 windL)
@@ -1622,13 +1641,14 @@ namespace PlumeFX
                 Volume v = volumes[(rrStart + k) % n];
                 if (v.dead) continue;
                 v.camDist = Mathf.Max(0f, (v.boxC - camL).magnitude - v.radiusMax);
-                bool upd = forceAll || IsActive(v) || frame - v.lastUpd > 100000;
+                bool forced = forceAll || IsActive(v) || frame - v.lastUpd > 100000;
+                bool upd = forced;
                 if (!upd && budget > 0 && cellsLeft > 0)
                 {
-                    // near the camera and young smoke every second frame, the rest rarer; the round robin and the cell
-                    // budget keep the baking per frame bounded however long the trail is
+                    // old sections: rarer the farther away; the round robin and the cell budget keep the baking per frame
+                    // bounded however long the trail is
                     float dist = Mathf.Max(0f, (v.boxC - camL).magnitude - v.radiusMax);
-                    int interval = (v.nearCam || dist < 2000f || v.newestAge < 8f) ? 2 : dist < 10000f ? 4 : dist < 50000f ? 8 : 16;
+                    int interval = (dist < 2000f || v.newestAge < 8f) ? 2 : dist < 10000f ? 4 : dist < 50000f ? 8 : 16;
                     if (frame - v.lastUpd >= interval) { upd = true; budget--; }
                 }
                 if (upd)
@@ -1638,7 +1658,7 @@ namespace PlumeFX
                     v.drawable = BuildVolume(v, sunL);
                     v.lastUpd = frame;
                     statUpdated++;
-                    cellsLeft -= (long)v.nx * v.ny * v.nz;
+                    if (!forced) cellsLeft -= (long)v.nx * v.ny * v.nz;   // only the optional rebuilds share the budget
                 }
                 v.visible = v.drawable && Visible(v, camL);
                 v.mr.enabled = v.visible && Cfg.shadows;
@@ -2028,6 +2048,7 @@ namespace PlumeFX
             }
             else { b.SetVector("_JetOrigin", Vector3.zero); b.SetVector("_JetPhase", Vector3.zero); b.SetFloat("_JetScale", 0.1f); }
             b.SetFloat("_FlameN", nf);
+            v.heavy = nf > 0 || v.fineR > 0f;
             b.SetFloat("_FireFog", (ow != null && nf > 0) ? ow.fireFog : 0f);
             b.SetVectorArray("_FlA", bufFA);
             b.SetVectorArray("_FlB", bufFB);

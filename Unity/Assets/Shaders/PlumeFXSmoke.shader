@@ -26,6 +26,297 @@ Shader "PlumeFX/Smoke"
     #define PFX_NOISE(q) tex3Dlod(_NoiseTex, float4((q), 0))
     #define PFX_NOISE_LOD(q, l) tex3Dlod(_NoiseTex, float4((q), (l)))
     #include "PlumeFXCommon.cginc"
+
+        sampler2D _PFXDepth;   // scene depth at reduced resolution: linear eye depth (m), nearest of the pixel block
+        float4x4 _PFXW2O;      // world -> object of this volume (set per volume and frame by the command buffer)
+        float3 _PFXCamPos, _PFXCamRight, _PFXCamUp, _PFXCamFwd;
+        float4 _PFXProj;       // camera ray from NDC: x 1/P00, y 1/P11, z P02, w P12
+        float _PFXPix;         // size of a pixel of the small buffer per metre of distance (filtering of the fine noise)
+        float3 _SunDir;
+        float3 _SunColor;
+        float3 _AmbientColor;
+        float3 _BounceColor;   // light reflected from the sunlit ground
+        float3 _SmokeColor;
+        float _Steps;          // steps across the box (the base step; dense smoke is sampled finer)
+        float _GridCell;       // smallest cell of the grids (m): steps not much finer than that outside the jet
+        float _ShadowLen;
+        float _UseDepth;
+        float3 _FineA, _FineB; // region with fine steps and the exact density (narrow jet at the nozzle)
+        float _FineR, _FineStep;
+        float _FireFog;        // self-glow of the hot smoke at the nozzle
+
+        float hg(float c, float g)
+        {
+            float g2 = g * g;
+            return (1.0 - g2) / pow(max(1.0 + g2 - 2.0 * g * c, 1e-4), 1.5);
+        }
+
+        // fixed pixel pattern (no flicker from frame to frame)
+        float ign(float2 p) { return frac(52.9829189 * frac(dot(p, float2(0.06711056, 0.00583715)))); }
+
+        // distance from the axis of the fine region (the jet at the nozzle)
+        float fineDist(float3 p)
+        {
+            float3 sg = _FineB - _FineA;
+            float3 cp = _FineA + sg * saturate(dot(p - _FineA, sg) / max(dot(sg, sg), 1e-6));
+            return length(p - cp);
+        }
+
+        // density at p: from the grids, near the nozzle exactly from the elements (soft transition)
+        float densAt(float3 p, float foot, bool fineRay, out float nn, out float fw, out float sg)
+        {
+            fw = 0.0;
+            sg = 1.0;
+            if (fineRay) fw = 1.0 - smoothstep(_FineR, _FineR * 1.5 + 0.5, fineDist(p));
+            float dG = 0.0, dA = 0.0, nG = 0.5, nA = 0.5, gap;
+            if (fw < 1.0) dG = densityGrid(p, foot, nG, sg);
+            if (fw > 0.0) dA = densityN(p, nA, gap);
+            nn = lerp(nG, nA, fw);
+            return lerp(dG, dA, fw);
+        }
+
+        // the part of the ray (o + t d, |d| = 1) inside the capsule around A-B with radius r (conservative: the caps are
+        // treated as the cylinder extended by r); false if the ray misses it
+        bool capsuleSpan(float3 o, float3 d, float3 A, float3 B, float r, out float t0, out float t1)
+        {
+            t0 = 1e9; t1 = -1e9;
+            float3 ax = B - A;
+            float L = length(ax);
+            if (L < 1e-4) { ax = float3(0.0, 1.0, 0.0); L = 1e-4; }
+            float3 u = ax / L;
+            A -= u * r;           // extended by the cap radius
+            L += 2.0 * r;
+            float3 oa = o - A;
+            float du = dot(d, u), ou = dot(oa, u);
+            // infinite cylinder: |(oa + t d) - u (ou + t du)|^2 = r^2
+            float3 dp = d - u * du, op = oa - u * ou;
+            float a = dot(dp, dp), b = dot(dp, op), c = dot(op, op) - r * r;
+            float ca0, ca1;
+            if (a < 1e-6)
+            {
+                if (c > 0.0) return false;     // parallel to the axis and outside
+                ca0 = -1e9; ca1 = 1e9;
+            }
+            else
+            {
+                float h = b * b - a * c;
+                if (h < 0.0) return false;
+                h = sqrt(h);
+                ca0 = (-b - h) / a; ca1 = (-b + h) / a;
+            }
+            // slab between the two ends along the axis
+            float sa0, sa1;
+            if (abs(du) < 1e-6)
+            {
+                if (ou < 0.0 || ou > L) return false;
+                sa0 = -1e9; sa1 = 1e9;
+            }
+            else
+            {
+                float s0 = -ou / du, s1 = (L - ou) / du;
+                sa0 = min(s0, s1); sa1 = max(s0, s1);
+            }
+            t0 = max(ca0, sa0); t1 = min(ca1, sa1);
+            return t1 > t0;
+        }
+
+        // heavy = false: pass 0, rays that pass neither the jet at the nozzle nor a flame - the grids only, a lean shader
+        // (many pixels in flight); heavy = true: pass 2, the rest, with the exact jet and the flame. Every pixel takes one.
+        float4 marchFrag(v2f_img i, const bool heavy)
+        {
+            if (abs(_PFXDebug - 7.0) < 0.5) discard;   // debugging: no ray march at all (cost of the other passes)
+            gW2O = _PFXW2O;
+            // camera ray through this pixel (uv 0..1 from the bottom left, NDC -1..1)
+            float2 ndc = i.uv * 2.0 - 1.0;
+            float3 roW = _PFXCamPos;
+            float3 rdW = normalize(_PFXCamFwd + _PFXCamRight * ((ndc.x + _PFXProj.z) * _PFXProj.x) + _PFXCamUp * ((ndc.y + _PFXProj.w) * _PFXProj.y));
+            // compute in box space (the box hangs on the celestial body); distances along the ray stay the same
+            float3 ro = toBox(roW);
+            float3 rd = dirToBox(rdW);
+            float2 th = boxHit(ro, rd);
+            float tn = max(th.x, 0.0), tf = th.y;
+            if (tf <= tn) discard;
+            if (_UseDepth > 0.5)
+            {
+                float eye = tex2D(_PFXDepth, i.uv).r;
+                float sceneT = eye / max(dot(rdW, _PFXCamFwd), 1e-3);
+                tf = min(tf, sceneT);
+            }
+            if (tf <= tn) discard;
+
+            // where the ray may not jump over empty blocks: near the jet at the nozzle and the flames (they are not in the
+            // grids, or only blurred); intervals along the ray from their bounding spheres. A ray that passes them is heavy.
+            float tKeep0 = 1e9, tKeep1 = -1e9;
+            bool fineHit = false;
+            if (_FineR > 0.0)
+            {
+                float c0, c1;
+                if (capsuleSpan(ro, rd, _FineA, _FineB, _FineR * 1.5 + 0.5, c0, c1))
+                {
+                    tKeep0 = c0; tKeep1 = c1;
+                    fineHit = tKeep1 > tn && tKeep0 < tf;
+                }
+            }
+            float tFl0 = 1e9, tFl1 = -1e9;   // the flames and the heat around them (u up to 1.2, 1.8 x the flame radius)
+            int nfl = (int)_FlameN;
+            [loop] for (int fi = 0; fi < nfl; fi++)
+            {
+                float3 A = _FlA[fi].xyz, B = _FlB[fi].xyz;
+                float rf = _FlA[fi].w * (1.4 + 3.0 * _FlScale.z) * 1.8 + 0.5;
+                float c0, c1;
+                if (capsuleSpan(ro, rd, A, A + (B - A) * 1.2, rf, c0, c1)) { tFl0 = min(tFl0, c0); tFl1 = max(tFl1, c1); }
+            }
+            bool flameHit = tFl1 > tn && tFl0 < tf;
+            if (heavy != (fineHit || flameHit)) discard;
+            if (abs(_PFXDebug - 11.0) < 0.5) return heavy ? float4(1.0, 0.0, 0.0, 1.0) : float4(0.0, 1.0, 0.0, 1.0);   // debugging: which pass
+            tKeep0 = min(tKeep0, tFl0);
+            tKeep1 = max(tKeep1, tFl1);
+            // the jet at the nozzle from the elements: preselection of the elements on the ray
+            bool fineRay = heavy && fineHit;
+            gMaskP = uint4(0u, 0u, 0u, 0u);
+            if (fineRay) gMaskP = rayMask(ro, rd, tn, tf, 0.0, (int)_Count);
+            gMaskL = gMaskP;
+
+            float len = tf - tn;
+            float baseStep = max(len / _Steps, _GridCell * 0.6);   // through empty air
+            float nearStep = min(baseStep, _GridCell * 0.35);      // close to and inside the smoke (surface, erosion)
+            float cosT = dot(rd, _SunDir);
+            float phase = (hg(cosT, 0.3) * 0.6 + hg(cosT, -0.2) * 0.4) * 0.8;
+
+            float T = 1.0;
+            float3 Ls = 0;     // scattered light (smoke)
+            float3 Le = 0;     // emission (flame)
+            // no per-pixel offset of the start: at reduced resolution it shows as grain (the entry search keeps the
+            // surface free of terraces); only the first sample behind the surface is offset a little
+            float jit = abs(_PFXDebug - 2.0) < 0.5 ? 0.5 : ign(i.pos.xy);
+            float st = baseStep;
+            float t = tn + st * 0.5;
+            // sideways towards the camera (sky light on the side facing the viewer), horizontal
+            float3 sideDir = -rd - _Up * dot(-rd, _Up);
+            float sideL = length(sideDir);
+            sideDir = sideL > 1e-3 ? sideDir / sideL : _Up;
+            float tPrev = tn;
+            float wasEmpty = 1.0;
+            float nIt = 0.0, nLit = 0.0;   // debugging (6): steps and lit samples per pixel
+            float nIn = 0.0;               // steps inside the shape so far: they grow (bounded work in long thin smoke)
+            if (abs(_PFXDebug - 13.0) < 0.5) return float4(0.5, 0.5, 0.5, 0.5);   // debugging 13: set-up only, no loop
+            [loop] for (int k = 0; k < 320; k++)
+            {
+                if (t >= tf) break;
+                nIt += 1.0;
+                float3 p = ro + rd * t;
+                // outside the smoke: jump over blocks of the coarse grid that hold no smoke (to the exit of the block)
+                if (wasEmpty > 0.5 && (t < tKeep0 || t > tKeep1) && abs(_PFXDebug - 14.0) > 0.5)   // debugging 14: no skipping
+                {
+                    float3 bf = (p - _BoxMin) / _BlockSize;
+                    int3 b = clamp((int3)floor(bf), int3(0, 0, 0), (int3)_CoarseN - 1);
+                    if (_GridC.Load(int4(b, 0)) <= -0.05)
+                    {
+                        float3 bmin = _BoxMin + (float3)b * _BlockSize;
+                        float3 bmax = bmin + _BlockSize;
+                        float3 inv = 1.0 / (abs(rd) > 1e-6 ? rd : (rd >= 0.0 ? 1e-6 : -1e-6));
+                        float3 tb = ((rd > 0.0 ? bmax : bmin) - p) * inv;
+                        float te = max(min(tb.x, min(tb.y, tb.z)), 0.0) + 0.02;
+                        float tn2 = t + te;
+                        // do not jump past the start of the region near the jet/flames
+                        if (t < tKeep0 && tn2 > tKeep0) tn2 = tKeep0;
+                        tPrev = tn2;
+                        t = tn2;
+                        continue;
+                    }
+                }
+                float nn, fw;
+                float foot = t * _PFXPix;   // metres covered by this pixel at the sample
+                float sg;
+                float d = 0.0;
+                nn = 0.5; fw = 0.0; sg = -1.0;
+                if (abs(_PFXDebug - 12.0) > 0.5) d = densAt(p, foot, fineRay, nn, fw, sg);   // debugging 12: no density at all (cost of the loop)
+                if (d > 0.002 && wasEmpty > 0.5 && k > 0 && abs(_PFXDebug - 3.0) > 0.5)
+                {
+                    // search the entry into the smoke: otherwise the steps show up as terraces on the surface
+                    float a0 = tPrev, a1 = t;
+                    [loop] for (int bs = 0; bs < 3; bs++)
+                    {
+                        float tm = 0.5 * (a0 + a1);
+                        float n2, f2;
+                        float s2;
+                        if (densAt(ro + rd * tm, foot, fineRay, n2, f2, s2) > 0.002) a1 = tm; else a0 = tm;
+                    }
+                    // first sample behind the surface slightly offset per pixel (no contour lines)
+                    t = a1 + jit * min(st * 0.12, 0.5);
+                    p = ro + rd * t;
+                    d = densAt(p, foot, fineRay, nn, fw, sg);
+                }
+                wasEmpty = d > 0.002 ? 0.0 : 1.0;
+                float3 em = 0;
+                float sf = 0.0;
+                bool nearFl = heavy && t >= tFl0 && t <= tFl1;
+                if (nearFl) flameAt(p, em, sf);
+                float ss = d > 0.002 ? d * _Extinction : 0.0;
+                float sig = ss + sf;
+                // fine steps only inside the shape (after the entry: no jumping into the dark interior); outside coarse
+                // steps, the entry search finds the surface
+                st = baseStep;
+                if (sg > 0.0) { st = min(nearStep * (1.0 + 0.12 * nIn), baseStep); nIn += 1.0; }
+                if (fineRay) st = clamp(fineDist(p) - _FineR, _FineStep, st);
+                if (sig > 1e-5)
+                {
+                    // small steps in dense smoke (at most ~50 % coverage per step): soft, calm surface
+                    st = clamp(1.0 / sig, 0.03, st);
+                    float a = 1.0 - exp(-sig * st);
+                    if (ss > 0.0)
+                    {
+                        nLit += 1.0;
+                        float4 lg = abs(_PFXDebug - 9.0) < 0.5 ? float4(0.7, 0.2, 0.8, 0.0) : _GridL.SampleLevel(pfx_linear_clamp_sampler, (p - _BoxMin) * _BoxInv, 0);
+                        float powder = 1.0 - exp(-ss * 2.0 * _ShadowLen);
+                        float3 sun = _SunColor * (lg.x * phase * lerp(0.7, 1.0, powder) + lg.y);
+                        float odSide = abs(_PFXDebug - 9.0) < 0.5 ? 0.2 : 2.0 * densLightGrid(p + sideDir * (_ShadowLen * 2.5));
+                        float occ = 0.45 * lg.z + 0.55 * exp(-odSide * _Extinction * _ShadowLen * 0.5);
+                        if (abs(_PFXDebug - 1.0) < 0.5) { occ = 1.0; sun = _SunColor * 0.5; }
+                        float3 amb = (_AmbientColor + _BounceColor) * lerp(0.55, 1.0, occ);
+                        // firelight from grid L: strong = near the flame, whiter; weak = further away, warmer
+                        float gI = lg.w / max(1.0 - lg.w, 0.004);
+                        float3 glow = lerp(_GlowColor, float3(1.0, 0.92, 0.75), saturate(gI * 0.5)) * gI;
+                        float3 S = _SmokeColor * (sun + amb + glow);
+                        // glowing fog right behind the nozzle: hot spots follow the streaming jet pattern
+                        if (_FireFog > 0.0 && nearFl)
+                        {
+                            float h = heatAt(p);
+                            if (h > 0.003)
+                            {
+                                float he = saturate(h * (0.85 + 1.8 * (nn - 0.5)));   // hotter and cooler spots: boiling, glowing fog
+                                S += fireColor(he) * (_FireFog * pow(he, 1.5));
+                            }
+                        }
+                        Ls += T * a * (ss / sig) * S;
+                    }
+                    Le += T * a * (em / sig);
+                    T *= 1.0 - a;
+                    if (T < 0.02) break;
+                }
+                tPrev = t;
+                t += st;
+            }
+            if (abs(_PFXDebug - 6.0) < 0.5) return float4(saturate(nIt / 256.0), saturate(nLit / 64.0), 0.0, 1.0);
+            float alpha = 1.0 - T;
+            float lumE = dot(Le, float3(0.3, 0.5, 0.2));
+            if (alpha < 0.002 && lumE < 0.003) discard;
+            float3 c = 0;
+            if (alpha > 1e-4)
+            {
+                // tone curve on the luminance: bright areas keep their detail instead of burning out flat white
+                c = Ls / alpha;
+                float lum = max(dot(c, float3(0.3, 0.5, 0.2)), 1e-4);
+                float lt = 1.0 - exp(-lum * 2.0);
+                c = c * (lt / lum);
+                c = c / max(1.0, max(c.r, max(c.g, c.b)));
+                if (T < 0.02) alpha = 1.0;   // stopped in opaque smoke: fully covered (the last 2 % add nothing visible)
+                c *= alpha;
+            }
+            // flame core softly limited (at most ~2): in the game with HDR/bloom it glows over without blinding
+            float3 fl = Le * (2.0 * (1.0 - exp(-lumE * 0.5)) / max(lumE, 1e-4));
+            return float4(c + fl, alpha);
+        }
     ENDCG
 
     SubShader
@@ -42,220 +333,10 @@ Shader "PlumeFX/Smoke"
 
             CGPROGRAM
             #pragma vertex vert_img
-            #pragma fragment frag
+            #pragma fragment fragLean
             #pragma target 5.0
 
-            sampler2D _PFXDepth;   // scene depth at reduced resolution: linear eye depth (m), nearest of the pixel block
-            float4x4 _PFXW2O;      // world -> object of this volume (set per volume and frame by the command buffer)
-            float3 _PFXCamPos, _PFXCamRight, _PFXCamUp, _PFXCamFwd;
-            float4 _PFXProj;       // camera ray from NDC: x 1/P00, y 1/P11, z P02, w P12
-            float _PFXPix;         // size of a pixel of the small buffer per metre of distance (filtering of the fine noise)
-            float3 _SunDir;
-            float3 _SunColor;
-            float3 _AmbientColor;
-            float3 _BounceColor;   // light reflected from the sunlit ground
-            float3 _SmokeColor;
-            float _Steps;          // steps across the box (the base step; dense smoke is sampled finer)
-            float _GridCell;       // smallest cell of the grids (m): steps not much finer than that outside the jet
-            float _ShadowLen;
-            float _UseDepth;
-            float4 _Glow[4];       // xyz flame start, w strength
-            float4 _GlowB[4];      // xyz flame end, w radius
-            float3 _GlowColor;
-            float3 _FineA, _FineB; // region with fine steps and the exact density (narrow jet at the nozzle)
-            float _FineR, _FineStep;
-            float _FireFog;        // self-glow of the hot smoke at the nozzle
-
-            float hg(float c, float g)
-            {
-                float g2 = g * g;
-                return (1.0 - g2) / pow(max(1.0 + g2 - 2.0 * g * c, 1e-4), 1.5);
-            }
-
-            // fixed pixel pattern (no flicker from frame to frame)
-            float ign(float2 p) { return frac(52.9829189 * frac(dot(p, float2(0.06711056, 0.00583715)))); }
-
-            // distance from the axis of the fine region (the jet at the nozzle)
-            float fineDist(float3 p)
-            {
-                float3 sg = _FineB - _FineA;
-                float3 cp = _FineA + sg * saturate(dot(p - _FineA, sg) / max(dot(sg, sg), 1e-6));
-                return length(p - cp);
-            }
-
-            // density at p: from the grids, near the nozzle exactly from the elements (soft transition)
-            float densAt(float3 p, float foot, bool fineRay, out float nn, out float fw, out float sg)
-            {
-                fw = 0.0;
-                sg = 1.0;
-                if (fineRay) fw = 1.0 - smoothstep(_FineR, _FineR * 1.5 + 0.5, fineDist(p));
-                float dG = 0.0, dA = 0.0, nG = 0.5, nA = 0.5, gap;
-                if (fw < 1.0) dG = densityGrid(p, foot, nG, sg);
-                if (fw > 0.0) dA = densityN(p, nA, gap);
-                nn = lerp(nG, nA, fw);
-                return lerp(dG, dA, fw);
-            }
-
-            float4 frag(v2f_img i) : SV_Target
-            {
-                gW2O = _PFXW2O;
-                // camera ray through this pixel (uv 0..1 from the bottom left, NDC -1..1)
-                float2 ndc = i.uv * 2.0 - 1.0;
-                float3 roW = _PFXCamPos;
-                float3 rdW = normalize(_PFXCamFwd + _PFXCamRight * ((ndc.x + _PFXProj.z) * _PFXProj.x) + _PFXCamUp * ((ndc.y + _PFXProj.w) * _PFXProj.y));
-                // compute in box space (the box hangs on the celestial body); distances along the ray stay the same
-                float3 ro = toBox(roW);
-                float3 rd = dirToBox(rdW);
-                float2 th = boxHit(ro, rd);
-                float tn = max(th.x, 0.0), tf = th.y;
-                if (tf <= tn) discard;
-                if (_UseDepth > 0.5)
-                {
-                    float eye = tex2D(_PFXDepth, i.uv).r;
-                    float sceneT = eye / max(dot(rdW, _PFXCamFwd), 1e-3);
-                    tf = min(tf, sceneT);
-                }
-                if (tf <= tn) discard;
-
-                // the jet at the nozzle is computed from the elements: only for rays that pass it (then with the
-                // preselection of the elements on the ray)
-                bool fineRay = false;
-                gMaskP = uint4(0u, 0u, 0u, 0u);
-                gMaskL = gMaskP;
-                if (_FineR > 0.0)
-                {
-                    float3 fc = 0.5 * (_FineA + _FineB);
-                    float fr = 0.5 * length(_FineB - _FineA) + _FineR * 1.5 + 0.5;
-                    float tc = clamp(dot(fc - ro, rd), tn, tf);
-                    float3 q = ro + rd * tc - fc;
-                    if (dot(q, q) <= fr * fr)
-                    {
-                        fineRay = true;
-                        gMaskP = rayMask(ro, rd, tn, tf, 0.0, (int)_Count);
-                    }
-                }
-
-                float len = tf - tn;
-                float baseStep = max(len / _Steps, _GridCell * 0.6);   // through empty air
-                float nearStep = min(baseStep, _GridCell * 0.35);      // close to and inside the smoke (surface, erosion)
-                float cosT = dot(rd, _SunDir);
-                float phase = (hg(cosT, 0.3) * 0.6 + hg(cosT, -0.2) * 0.4) * 0.8;
-
-                float T = 1.0;
-                float3 Ls = 0;     // scattered light (smoke)
-                float3 Le = 0;     // emission (flame)
-                // no per-pixel offset of the start: at reduced resolution it shows as grain (the entry search keeps the
-                // surface free of terraces); only the first sample behind the surface is offset a little
-                float jit = abs(_PFXDebug - 2.0) < 0.5 ? 0.5 : ign(i.pos.xy);
-                float st = baseStep;
-                float t = tn + st * 0.5;
-                // sideways towards the camera (sky light on the side facing the viewer), horizontal
-                float3 sideDir = -rd - _Up * dot(-rd, _Up);
-                float sideL = length(sideDir);
-                sideDir = sideL > 1e-3 ? sideDir / sideL : _Up;
-                float tPrev = tn;
-                float wasEmpty = 1.0;
-                float nIt = 0.0, nLit = 0.0;   // debugging (6): steps and lit samples per pixel
-                [loop] for (int k = 0; k < 320; k++)
-                {
-                    if (t >= tf) break;
-                    nIt += 1.0;
-                    float3 p = ro + rd * t;
-                    float nn, fw;
-                    float foot = t * _PFXPix;   // metres covered by this pixel at the sample
-                    float sg;
-                    float d = densAt(p, foot, fineRay, nn, fw, sg);
-                    if (d > 0.002 && wasEmpty > 0.5 && k > 0 && abs(_PFXDebug - 3.0) > 0.5)
-                    {
-                        // search the entry into the smoke: otherwise the steps show up as terraces on the surface
-                        float a0 = tPrev, a1 = t;
-                        [loop] for (int bs = 0; bs < 3; bs++)
-                        {
-                            float tm = 0.5 * (a0 + a1);
-                            float n2, f2;
-                            float s2;
-                            if (densAt(ro + rd * tm, foot, fineRay, n2, f2, s2) > 0.002) a1 = tm; else a0 = tm;
-                        }
-                        // first sample behind the surface slightly offset per pixel (no contour lines)
-                        t = a1 + jit * min(st * 0.12, 0.5);
-                        p = ro + rd * t;
-                        d = densAt(p, foot, fineRay, nn, fw, sg);
-                    }
-                    wasEmpty = d > 0.002 ? 0.0 : 1.0;
-                    float3 em = 0;
-                    float sf = 0.0;
-                    if (_FlameN > 0.5) flameAt(p, em, sf);
-                    float ss = d > 0.002 ? d * _Extinction : 0.0;
-                    float sig = ss + sf;
-                    st = sg > -0.2 ? nearStep : baseStep;
-                    if (fineRay) st = clamp(fineDist(p) - _FineR, _FineStep, st);
-                    if (sig > 1e-5)
-                    {
-                        // small steps in dense smoke (at most ~50 % coverage per step): soft, calm surface
-                        st = clamp(0.7 / sig, 0.03, st);
-                        float a = 1.0 - exp(-sig * st);
-                        if (ss > 0.0)
-                        {
-                            nLit += 1.0;
-                            float4 lg = _GridL.SampleLevel(pfx_linear_clamp_sampler, (p - _BoxMin) * _BoxInv, 0);
-                            float powder = 1.0 - exp(-ss * 2.0 * _ShadowLen);
-                            float3 sun = _SunColor * (lg.x * phase * lerp(0.7, 1.0, powder) + lg.y);
-                            float odSide = 2.0 * densLightGrid(p + sideDir * (_ShadowLen * 2.5));
-                            float occ = 0.45 * lg.z + 0.55 * exp(-odSide * _Extinction * _ShadowLen * 0.5);
-                            if (abs(_PFXDebug - 1.0) < 0.5) { occ = 1.0; sun = _SunColor * 0.5; }
-                            float3 amb = (_AmbientColor + _BounceColor) * lerp(0.55, 1.0, occ);
-                            float3 glow = 0;
-                            [unroll] for (int g = 0; g < 4; g++)
-                            {
-                                float3 ga = _Glow[g].xyz, gb = _GlowB[g].xyz;
-                                float3 sg = gb - ga;
-                                float tg = saturate(dot(p - ga, sg) / max(dot(sg, sg), 1e-4));
-                                float3 dv = p - (ga + sg * tg);
-                                float r = _GlowB[g].w;
-                                float q = 1.0 + dot(dv, dv) / (r * r);
-                                float fall = _Glow[g].w / (q * q);   // fast falloff: the light stays near the flame
-                                float3 gc = lerp(float3(1.0, 0.92, 0.75), _GlowColor, saturate(tg * 0.9 + length(dv) / (r * 4.0)));
-                                glow += gc * fall;
-                            }
-                            float3 S = _SmokeColor * (sun + amb + glow);
-                            // glowing fog right behind the nozzle: hot spots follow the streaming jet pattern
-                            if (_FireFog > 0.0 && _FlameN > 0.5)
-                            {
-                                float h = heatAt(p);
-                                if (h > 0.003)
-                                {
-                                    float he = saturate(h * (0.85 + 1.8 * (nn - 0.5)));   // hotter and cooler spots: boiling, glowing fog
-                                    S += fireColor(he) * (_FireFog * pow(he, 1.5));
-                                }
-                            }
-                            Ls += T * a * (ss / sig) * S;
-                        }
-                        Le += T * a * (em / sig);
-                        T *= 1.0 - a;
-                        if (T < 0.01) break;
-                    }
-                    tPrev = t;
-                    t += st;
-                }
-                if (abs(_PFXDebug - 6.0) < 0.5) return float4(saturate(nIt / 256.0), saturate(nLit / 64.0), 0.0, 1.0);
-                float alpha = 1.0 - T;
-                float lumE = dot(Le, float3(0.3, 0.5, 0.2));
-                if (alpha < 0.002 && lumE < 0.003) discard;
-                float3 c = 0;
-                if (alpha > 1e-4)
-                {
-                    // tone curve on the luminance: bright areas keep their detail instead of burning out flat white
-                    c = Ls / alpha;
-                    float lum = max(dot(c, float3(0.3, 0.5, 0.2)), 1e-4);
-                    float lt = 1.0 - exp(-lum * 2.0);
-                    c = c * (lt / lum);
-                    c = c / max(1.0, max(c.r, max(c.g, c.b)));
-                    c *= alpha;
-                }
-                // flame core softly limited (at most ~2): in the game with HDR/bloom it glows over without blinding
-                float3 fl = Le * (2.0 * (1.0 - exp(-lumE * 0.5)) / max(lumE, 1e-4));
-                return float4(c + fl, alpha);
-            }
+            float4 fragLean(v2f_img i) : SV_Target { return marchFrag(i, false); }
             ENDCG
         }
 
@@ -316,6 +397,23 @@ Shader "PlumeFX/Smoke"
                 #endif
                 SHADOW_CASTER_FRAGMENT(i)
             }
+            ENDCG
+        }
+
+        // pass 2: the heavy rays (jet at the nozzle, flames), same blending as pass 0
+        Pass
+        {
+            Cull Off
+            ZWrite Off
+            ZTest Always
+            Blend One OneMinusSrcAlpha
+
+            CGPROGRAM
+            #pragma vertex vert_img
+            #pragma fragment fragHeavy
+            #pragma target 5.0
+
+            float4 fragHeavy(v2f_img i) : SV_Target { return marchFrag(i, true); }
             ENDCG
         }
     }

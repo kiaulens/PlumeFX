@@ -80,8 +80,11 @@ builds `Viewer/PlumeFX Viewer.exe` (repository root, not committed); `Assets/Plu
 editor's Play mode. Keys: Space play/pause, R restart, Tab next view, F free camera (right mouse button orbits, middle
 button pans, wheel zooms), H panel. Screenshots go to `Viewer/Screenshots`. For a scripted check:
 `"PlumeFX Viewer.exe" -view launch -time 8 -screenshot shot.png -measure` renders that moment, saves it and quits
-(`-settings <file>` takes another Settings.cfg, `-debug <n>` a shader debug mode, 6 = steps per pixel as colour). The
-measurement rebuilds and bakes every volume in each timed frame, so it includes the cost of updating the smoke, and
-the log line lists the grid sizes.
+(`-settings <file>` takes another Settings.cfg, `-debug <n>` a shader debug mode, `-measureSize 2560x1440` measures at
+that size whatever the window is). The measurement rebuilds and bakes every volume in each timed frame and splits the
+cost into bake, ray march + composite, shadow and rebuild CPU; the log line lists the grid sizes. Debug modes of the
+ray march: 6 steps per pixel as colour (red: steps/256, green: lit samples/64), 7 no march at all, 8 without the
+erosion noise, 9 without the light grid, 10 grid A only, 11 lean (green) or heavy (red) pass, 12 the loop without
+density, 13 the set-up only, 14 without jumping over empty blocks.
 The viewer shows the smoke without KSP's post-processing (TUFX), atmosphere (Scatterer) and lighting (Deferred), so
 the final colours and brightness still need a look in the game.

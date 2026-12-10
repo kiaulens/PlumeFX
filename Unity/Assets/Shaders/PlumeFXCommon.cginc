@@ -479,8 +479,30 @@ void flameAt(float3 p, out float3 em, out float sig)
 //   L: x sun transmittance, y multiple scattering, z ambient occlusion.
 // The ray march adds the fine structure (erosion noise) per sample; the grid only carries shapes of a few cells and up.
 Texture3D<float4> _GridA, _GridB, _GridL;
+Texture3D<float> _GridC;   // coarse occupancy (blocks of 8x8x8 cells): largest shape value, -1 = no smoke
 SamplerState pfx_linear_clamp_sampler;
 float3 _BoxInv;    // 1 / box size (m)
+float4 _Glow[4];   // firelight of the flames: xyz start, w strength
+float4 _GlowB[4];  // xyz end, w radius
+float3 _GlowColor;
+
+// firelight at p: line sources with a fast falloff (the light stays near the flame); baked into grid L (w)
+float glowAt(float3 p)
+{
+    float I = 0.0;
+    [unroll] for (int g = 0; g < 4; g++)
+    {
+        float3 ga = _Glow[g].xyz, sg = _GlowB[g].xyz - ga;
+        float tg = saturate(dot(p - ga, sg) / max(dot(sg, sg), 1e-4));
+        float3 dv = p - (ga + sg * tg);
+        float r = _GlowB[g].w;
+        float q = 1.0 + dot(dv, dv) / (r * r);
+        I += _Glow[g].w / (q * q);
+    }
+    return I;
+}
+float3 _CoarseN;   // blocks of the coarse grid
+float3 _BlockSize; // size of a block (m, box space)
 
 float4 gridA(float3 p) { return _GridA.SampleLevel(pfx_linear_clamp_sampler, (p - _BoxMin) * _BoxInv, 0); }
 
@@ -535,7 +557,8 @@ void coarseAt(float3 p, out float4 A, out float4 B)
 // foot = metres covered by one pixel at p: the noise is read from the mip level that matches (64 texels per noise unit),
 // so the fine structure fades out smoothly where a pixel cannot resolve it instead of sparkling
 float noiseLod(float foot, float k) { return log2(max(foot * k * 64.0, 1.0)); }
-float noiseN2(float3 q, float l) { return PFX_NOISE_LOD(q, l).r * 0.75 + PFX_NOISE_LOD(q * 2.3 + 0.31, l + 1.2).r * 0.25; }
+// second octave only while a pixel can still resolve it (further away it filters out to the mean anyway)
+float noiseN2(float3 q, float l) { return PFX_NOISE_LOD(q, l).r * 0.75 + (l < 1.0 ? PFX_NOISE_LOD(q * 2.3 + 0.31, l + 1.2).r : _NoiseMean) * 0.25; }
 
 float densityGrid(float3 p, float foot, out float nOut, out float sOut)
 {
@@ -544,8 +567,11 @@ float densityGrid(float3 p, float foot, out float nOut, out float sOut)
     float4 A = _GridA.SampleLevel(pfx_linear_clamp_sampler, uvw, 0);
     sOut = A.y > 0.0 ? A.x : -1.0;   // shape value: close to the smoke above about -0.2 (step control)
     if (A.x <= 0.0 || A.y <= 0.0) return 0.0;
+    // debugging (cost analysis): 10 = grid A only, 8 = without the noise fetches
+    if (abs(_PFXDebug - 10.0) < 0.5) return smoothstep(0.0, 0.15, saturate(A.x * 2.0) - 0.5 * _Erosion) * A.y;
     float4 B = _GridB.SampleLevel(pfx_linear_clamp_sampler, uvw, 0);
     float wC = B.x, wY = B.y, wJ = B.z, wB = saturate(1.0 - wC - wY - wJ);
+    if (abs(_PFXDebug - 8.0) < 0.5) { wC = 0.0; wY = 0.0; wJ = 0.0; wB = 0.0; }
     float n = 0.0, wSum = 0.0, w2 = 0.0, n1;
     if (wB > 0.01)
     {

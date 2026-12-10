@@ -14,9 +14,10 @@
   selectable in the viewer; `PFX_PAD=1..3` for the batch preview.
 - New renderer, much faster: each smoke volume's coarse density and light are baked into 3D grids by a compute shader
   when it changes, and the ray march samples them instead of evaluating every billow and shadow ray per sample. The
-  smoke is drawn at half resolution (new setting `resolution`) and upsampled along the scene depth. In KSP at
-  2560x1440 a Learstar A1 liftoff went from 38 to 100 fps (1 % lows 22 to 79; 136 fps without PlumeFX). The look stays
-  the same apart from slightly softer edges.
+  smoke is drawn at half resolution (new setting `resolution`) and upsampled along the scene depth. The ray march jumps
+  over empty blocks, the firelight is baked with the light, and only rays that pass a flame or the jet at the nozzle
+  run the exact (heavy) code. In KSP at 2560x1440 a Learstar A1 liftoff went from 38 to about 107 fps (134 fps without
+  PlumeFX), the climb from 59 to 119 (143). The look stays the same apart from slightly softer edges.
 
 ## 1.0.0 (2026-10-05)
 

@@ -5,6 +5,7 @@
 //        sampled from grid A -> grid L. The ray march then needs one fetch for the light of a sample.
 #pragma kernel Bake
 #pragma kernel Light
+#pragma kernel Coarse
 
 Texture3D<float4> _NoiseTex;
 SamplerState sampler_NoiseTex;
@@ -14,6 +15,7 @@ SamplerState sampler_NoiseTex;
 
 RWTexture3D<float4> _OutA;                 // half floats (signed shape value)
 RWTexture3D<unorm float4> _OutB, _OutL;    // 8 bit (shares, transmittances)
+RWTexture3D<float> _OutC;                  // coarse occupancy: largest shape value per block of 8x8x8 cells (-1 = empty)
 float3 _GridN;       // cells of grids A and B
 float3 _LightN;      // cells of grid L
 float3 _SunDir;
@@ -49,6 +51,26 @@ void Bake(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint gi : SV_G
     _OutB[id] = B;
 }
 
+// coarse occupancy: per block the largest shape value of the cells with smoke, including one cell around it (the
+// trilinear footprint); the ray march jumps over blocks without smoke in one step
+[numthreads(4, 4, 4)]
+void Coarse(uint3 id : SV_DispatchThreadID)
+{
+    if (any((float3)id >= _CoarseN)) return;
+    int3 n = (int3)_GridN - 1;
+    int3 c0 = (int3)id * 8 - 1;
+    float m = -1.0;
+    [loop] for (int z = 0; z < 10; z++)
+        [loop] for (int y = 0; y < 10; y++)
+            [loop] for (int x = 0; x < 10; x++)
+            {
+                int3 c = clamp(c0 + int3(x, y, z), 0, n);
+                float4 a = _GridA.Load(int4(c, 0));
+                if (a.y > 0.0) m = max(m, a.x);
+            }
+    _OutC[id] = m;
+}
+
 [numthreads(4, 4, 4)]
 void Light(uint3 id : SV_DispatchThreadID)
 {
@@ -63,5 +85,6 @@ void Light(uint3 id : SV_DispatchThreadID)
     float Tms = exp(-odS * 0.25) * 0.22 + exp(-odS * 0.06) * 0.1;
     // sky light from above (the part from the side, towards the camera, adds the ray march: the grid does not know the view)
     float odUp = 2.0 * densLightGrid(p + _Up * (_ShadowLen * 2.5));
-    _OutL[id] = float4(Ts, Tms, exp(-odUp * _Extinction * _ShadowLen * 0.5), 0.0);
+    float gI = glowAt(p);   // firelight, stored as I/(1+I)
+    _OutL[id] = float4(Ts, Tms, exp(-odUp * _Extinction * _ShadowLen * 0.5), gI / (1.0 + gI));
 }

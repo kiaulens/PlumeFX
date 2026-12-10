@@ -271,34 +271,49 @@ namespace PlumeFX
             yield return null;
             yield return new WaitForEndOfFrame();
             int w = cam.pixelWidth, h = cam.pixelHeight;
+            string ms = Arg("-measureSize");   // e.g. 2560x1440: measure at that size whatever the window is
+            if (ms != null) { string[] p = ms.Split('x'); int.TryParse(p[0], out w); if (p.Length > 1) int.TryParse(p[1], out h); }
             RenderTexture rt = new RenderTexture(w, h, 24, RenderTextureFormat.ARGB32);
             Texture2D px = new Texture2D(1, 1, TextureFormat.RGB24, false);
             cam.targetTexture = rt;
-            double with = TimeRenders(rt, px, true), without = TimeRenders(rt, px, false), with2 = TimeRenders(rt, px, true);
+            // parts: rebuild (CPU) + bake (GPU), ray march + composite, shadow caster
+            double with = TimeRenders(rt, px, true, true, true, true), without = TimeRenders(rt, px, false, false, false, false);
+            double noBake = TimeRenders(rt, px, true, false, true, true), noMarch = TimeRenders(rt, px, true, true, false, true);
+            double noShadow = TimeRenders(rt, px, true, true, true, false), with2 = TimeRenders(rt, px, true, true, true, true);
+            double noRebuild = TimeRenders(rt, px, false, false, true, true);
+            // CPU of rebuilding all volumes (assembling the elements, uniforms, dispatch calls), without rendering
+            Stopwatch cw = Stopwatch.StartNew();
+            for (int i = 0; i < 20; i++) Rebuild();
+            cw.Stop();
+            double cpu = cw.Elapsed.TotalMilliseconds / 20.0;
             cam.targetTexture = null;
             RenderTexture.active = null;
             Destroy(rt);
             Destroy(px);
             double withAvg = (with + with2) * 0.5;
             measureText = string.Format(Inv, "{0}x{1}: scene without smoke {2:0.0} ms ({3:0} fps), with smoke {4:0.0} ms ({5:0} fps): the smoke costs {6:0.0} ms per frame ({7} volumes)",
-                w, h, without, 1000.0 / without, withAvg, 1000.0 / withAvg, withAvg - without, sys.volumes.Count) + ", " + sys.GridStats();
+                w, h, without, 1000.0 / without, withAvg, 1000.0 / withAvg, withAvg - without, sys.volumes.Count) + ", " + sys.GridStats()
+                + string.Format(Inv, "; parts: bake {0:0.00} ms, ray march + composite {1:0.00} ms, shadow {2:0.00} ms, rebuild CPU {3:0.00} ms, draw only (no rebuild) {4:0.00} ms",
+                withAvg - noBake, withAvg - noMarch, withAvg - noShadow, cpu, noRebuild - without);
             Status("Measured at t = " + t.ToString("0.0", Inv) + " s: " + measureText);
             playing = was;
         }
 
-        double TimeRenders(RenderTexture rt, Texture2D px, bool smoke)
+        double TimeRenders(RenderTexture rt, Texture2D px, bool rebuild, bool bake, bool march, bool shadow)
         {
             List<MeshRenderer> hidden = new List<MeshRenderer>();
-            if (!smoke)
+            if (!shadow)
                 foreach (Volume v in sys.volumes)
                     if (v.mr != null && v.mr.enabled) { v.mr.enabled = false; hidden.Add(v.mr); }
-            sys.drawSmoke = smoke;
-            for (int i = 0; i < 8; i++) { if (smoke) Rebuild(); RenderOnce(rt, px); }
+            sys.drawSmoke = march;
+            sys.skipBake = !bake;
+            for (int i = 0; i < 8; i++) { if (rebuild) Rebuild(); RenderOnce(rt, px); }
             Stopwatch sw = Stopwatch.StartNew();
             const int n = 40;
-            for (int i = 0; i < n; i++) { if (smoke) Rebuild(); RenderOnce(rt, px); }
+            for (int i = 0; i < n; i++) { if (rebuild) Rebuild(); RenderOnce(rt, px); }
             sw.Stop();
             sys.drawSmoke = true;
+            sys.skipBake = false;
             foreach (MeshRenderer mr in hidden) mr.enabled = true;
             return sw.Elapsed.TotalMilliseconds / n;
         }

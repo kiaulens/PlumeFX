@@ -92,9 +92,9 @@ ones you are most likely to change:
 ## Performance
 
 PlumeFX is a ray marcher, so it costs GPU time, mostly while a large ground cloud fills the screen. Measured in KSP at
-2560x1440 with the stock Learstar A1 (four Kickbacks) on an RTX 5090: liftoff with the cloud filling the view at
-100 fps against 136 fps without PlumeFX (1 % lows 79 against 108), about 2.6 ms per frame; the climb at 112 against
-146 fps. Baking the grids is limited per frame, old and distant trail sections are recomputed only rarely, and smoke
+2560x1440 with the stock Learstar A1 (four Kickbacks) on an RTX 5090: liftoff with the cloud filling the view at about
+107 fps against 134 fps without PlumeFX, about 1.9 ms per frame; the climb at 119 against 143 fps; at 10 km 169
+against 180 fps. Baking the grids is limited per frame, old and distant trail sections are recomputed only rarely, and smoke
 behind the planet's horizon is not drawn. If your frame rate drops, lower `resolution` (e.g. 0.35) or `steps`, or turn
 off `shadows`.
 
