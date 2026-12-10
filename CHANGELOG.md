@@ -8,6 +8,8 @@
   for the solid boosters PlumeFX draws. Before, the trench smoke was off at every launch, also for rockets without
   boosters, while the boosters still raised KSP's dust next to the ground cloud. Liquid engines keep both effects.
   The setting `stockPadSmoke` is now called `stockSurfaceFX`; the old name still works.
+- Ground cloud: on a pad with flame trenches the smoke that flows over the pad only goes out to the trench sides.
+  Before, a part of it also went to the closed sides, e.g. onto the ramp west of the KSC pad at level 2 and 3.
 
 ## 1.0.0 (2026-10-05)
 

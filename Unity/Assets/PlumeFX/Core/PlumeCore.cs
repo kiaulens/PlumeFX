@@ -1196,16 +1196,30 @@ namespace PlumeFX
                     }
                 }
                 // from the impact all around: directions evenly spread (golden angle), reaches scattered - one
-                // connected blanket instead of single clouds; without trenches this is the whole ground cloud
+                // connected blanket instead of single clouds; without trenches this is the whole ground cloud.
+                // With trenches the smoke over the pad only flows out to the open sides, around the trench exits:
+                // where the pad has no trench (KSC level 2: west, the ramp; level 3: east and west) no smoke goes
                 int ra = GroundCloud.MaxExits;
                 g.emitAcc[ra] += dtUT * (g.nExit > 0 ? 9f : 12f) * S * (1f - 0.85f * ft);
                 while (g.emitAcc[ra] >= 1f)
                 {
                     g.emitAcc[ra] -= 1f;
                     g.radialK++;
-                    float a = g.radialK * 2.39996f + UnityEngine.Random.Range(-0.3f, 0.3f) + g.radialPhase;
+                    Vector3 d;
+                    if (g.nExit > 0)
+                    {
+                        float pick = UnityEngine.Random.value * sumF;
+                        int e = 0;
+                        while (e < g.nExit - 1 && pick > g.exitF[e]) { pick -= g.exitF[e]; e++; }
+                        d = RotH(g, g.exitDir[e], UnityEngine.Random.Range(-0.6f, 0.6f));
+                    }
+                    else
+                    {
+                        float ag = g.radialK * 2.39996f + UnityEngine.Random.Range(-0.3f, 0.3f) + g.radialPhase;
+                        d = g.e1L * Mathf.Cos(ag) + g.e2L * Mathf.Sin(ag);
+                    }
+                    float a = Mathf.Atan2(Vector3.Dot(d, g.e2L), Vector3.Dot(d, g.e1L));
                     a -= 6.2832f * Mathf.Floor(a / 6.2832f);
-                    Vector3 d = g.e1L * Mathf.Cos(a) + g.e2L * Mathf.Sin(a);
                     float v0 = Rm * (0.15f + 1.2f * UnityEngine.Random.value) * (0.25f + 0.75f * press) * S * g.reachF;
                     AddParcel(g, GroundCloud.MaxExits + (Mathf.FloorToInt(a / 0.7854f) & 7), g.hitNowL + d * (g.rJet * 0.5f) + up * (r0 * 0.2f), d * v0, r0 * 1.0f);
                 }
