@@ -21,7 +21,7 @@ namespace PlumeFX
             return !string.IsNullOrEmpty(s) && float.TryParse(s, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out v) ? v : fallback;
         }
 
-        public static void Run(Shader shader, string outDir, float duration, float[] shotTimes, string videoView, int width, int height)
+        public static void Run(Shader shader, Shader composite, ComputeShader voxel, string outDir, float duration, float[] shotTimes, string videoView, int width, int height)
         {
             Directory.CreateDirectory(Path.Combine(outDir, "shots"));
             string framesDir = Path.Combine(outDir, "frames");
@@ -83,7 +83,8 @@ namespace PlumeFX
             tmp.GetComponent<Renderer>().enabled = false;
             junk.Add(tmp);
             Texture3D noise = PlumeSystem.MakeNoise(64);
-            PlumeSystem sys = new PlumeSystem(shader, noise, cube);
+            PlumeSystem sys = new PlumeSystem(shader, composite, voxel, noise, cube);
+            foreach (View vw in views) sys.AddCamera(vw.cam);
             sys.bodyRadius = PreviewScene.R;
             sys.surfaceRadius = delegate (Vector3 local) { return PreviewScene.R + 0.6f; };
             sys.groundHit = scene.GroundHit;

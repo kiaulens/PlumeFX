@@ -15,6 +15,7 @@
 using System;
 using System.Collections.Generic;
 using UnityEngine;
+using UnityEngine.Rendering;
 
 namespace PlumeFX
 {
@@ -52,6 +53,7 @@ namespace PlumeFX
         public static int maxVolumes = 0;              // 0 = unlimited
         public static int updateBudget = 40;           // old, distant sections: this many are recomputed per frame
         public static bool useDepth = true;
+        public static float resolution = 0.5f;          // the smoke is computed at this fraction of the screen resolution (per axis) and upsampled by depth
         public static float srbStrength = 1f, keroloxStrength = 0f, methaloxStrength = 0f, hydrogenStrength = 0f;
         public static float windSpeed = 3f, windMin = 0.2f, windMax = 1.4f;
 
@@ -165,8 +167,12 @@ namespace PlumeFX
         public SmokeType type;
         public float growth;
         public GameObject go;
-        public MeshRenderer mr;
-        public MaterialPropertyBlock mpb = new MaterialPropertyBlock();
+        public MeshRenderer mr;           // only for the shadow (ShadowCaster pass); the smoke itself is drawn by the command buffer
+        public Material mat;              // own material: the element arrays and light of this volume
+        public bool visible;              // drawn this frame
+        public float sortD;
+        public RenderTexture gA, gB, gL;  // voxel grids (renderer v2): coarse density, noise shares, light
+        public int nx, ny, nz;            // cells of the grids
         public Vector3 noiseSeed;
         public float noiseScale;          // fixed from the first draw (old smoke: grows with the spreading)
         public Vector3 noiseK, noiseKY;   // offset in noise space (moving the reference point without a jump)
@@ -286,11 +292,188 @@ namespace PlumeFX
         static readonly float[] NL = { 0.85f, 0.55f, 0.2f };
         static readonly float[] NJ = { 0.75f, 1f, 1f };
 
-        public PlumeSystem(Shader shader, Texture3D noise, Mesh cubeMesh)
+        public PlumeSystem(Shader shader, Shader composite, ComputeShader voxel, Texture3D noise, Mesh cubeMesh)
         {
             mat = new Material(shader);
             mat.SetTexture("_NoiseTex", noise);
+            noiseTex = noise;
             cube = cubeMesh;
+            if (composite != null) compMat = new Material(composite);
+            voxelCS = voxel;
+            if (voxelCS != null) { kBake = voxelCS.FindKernel("Bake"); kLight = voxelCS.FindKernel("Light"); }
+            props.cs = voxelCS;
+            Camera.onPreCull += OnPreCull;
+        }
+
+        // ---------- voxel grids (renderer v2) ----------
+        // Whenever a volume is rebuilt, the compute shader bakes its coarse smoke (grids A, B) and its light (grid L) over
+        // the box; the ray march samples them. Cells of about a quarter of the typical billow radius, at most MaxCells
+        // (coarser for far volumes), quantised to multiples of 8 so that a growing box does not reallocate every frame.
+        public ComputeShader voxelCS;
+        Texture3D noiseTex;
+        int kBake = -1, kLight = -1;
+        const float MaxCellsHost = 3500000f, MaxCellsOther = 150000f;
+        const long BakeCellsPerFrame = 2000000;   // optional rebuilds (old sections) per frame
+
+        // the uniforms of a volume go to its material and, for baking, to the compute shader
+        sealed class Props
+        {
+            public Material m;
+            public ComputeShader cs;
+            public void SetVectorArray(string n, Vector4[] a) { m.SetVectorArray(n, a); if (cs != null) cs.SetVectorArray(n, a); }
+            public void SetVector(string n, Vector4 v) { m.SetVector(n, v); if (cs != null) cs.SetVector(n, v); }
+            public void SetFloat(string n, float f) { m.SetFloat(n, f); if (cs != null) cs.SetFloat(n, f); }
+        }
+        readonly Props props = new Props();
+
+        static int Cells(float len, float cell) { return Mathf.Clamp(Mathf.CeilToInt(len / cell / 8f) * 8, 8, 256); }
+
+        static RenderTexture Grid(int x, int y, int z, string name, RenderTextureFormat f)
+        {
+            RenderTexture rt = new RenderTexture(x, y, 0, f, RenderTextureReadWrite.Linear);
+            rt.name = name;
+            rt.dimension = TextureDimension.Tex3D;
+            rt.volumeDepth = z;
+            rt.enableRandomWrite = true;
+            rt.useMipMap = false;
+            rt.wrapMode = TextureWrapMode.Clamp;
+            rt.filterMode = FilterMode.Bilinear;
+            rt.Create();
+            return rt;
+        }
+
+        // grid sizes of the live volumes (log, viewer measurement)
+        public string GridStats()
+        {
+            long cells = 0;
+            string s = "";
+            foreach (Volume v in volumes)
+            {
+                if (v.dead || v.gA == null) continue;
+                cells += (long)v.nx * v.ny * v.nz;
+                if (s.Length < 120) s += (s.Length > 0 ? ", " : "") + v.nx + "x" + v.ny + "x" + v.nz + " (" + (v.boxS.x / v.nx).ToString("0.0") + " m)";
+            }
+            return "grids " + s + "; " + (cells / 1000) + "k cells, " + (cells * 16 / (1024 * 1024)) + " MB";
+        }
+
+        static void KillGrids(Volume v)
+        {
+            Kill(v.gA); Kill(v.gB); Kill(v.gL);
+            v.gA = v.gB = v.gL = null;
+        }
+
+        void Bake(Volume v, float rRef, float rMin)
+        {
+            if (voxelCS == null || kBake < 0) return;
+            Vector3 S = v.boxS;
+            // as fine as the budget allows, but no finer than half the smallest element (the noise adds the fine structure)
+            float cell = Mathf.Clamp(rMin * 0.5f, 0.2f, 4f);
+            float maxCells = v.cloud != null || v.host ? MaxCellsHost : MaxCellsOther;
+            // far volumes coarser, but never coarser than ~0.4 of the typical radius (a thin far column must not vanish)
+            cell = Mathf.Max(cell, Mathf.Pow(Mathf.Max(S.x * S.y * S.z, 1f) / maxCells, 1f / 3f), Mathf.Min(v.camDist * 0.0015f, rRef * 0.4f));
+            int x = Cells(S.x, cell), y = Cells(S.y, cell), z = Cells(S.z, cell);
+            // reallocate when the grid must grow or became much too large (keeps the size while the box changes a little)
+            bool re = v.gA == null || x > v.nx || y > v.ny || z > v.nz || x < v.nx * 0.6f || y < v.ny * 0.6f || z < v.nz * 0.6f;
+            if (re)
+            {
+                KillGrids(v);
+                v.nx = x; v.ny = y; v.nz = z;
+                v.gA = Grid(x, y, z, "PlumeFX grid A", RenderTextureFormat.ARGBHalf);
+                v.gB = Grid(x, y, z, "PlumeFX grid B", RenderTextureFormat.ARGB32);
+                v.gL = Grid(x, y, z, "PlumeFX grid L", RenderTextureFormat.ARGB32);
+                v.mat.SetTexture("_GridA", v.gA);
+                v.mat.SetTexture("_GridB", v.gB);
+                v.mat.SetTexture("_GridL", v.gL);
+            }
+            int lx = v.nx, ly = v.ny, lz = v.nz;
+            v.mat.SetFloat("_GridCell", Mathf.Min(S.x / v.nx, Mathf.Min(S.y / v.ny, S.z / v.nz)));
+            voxelCS.SetFloat("_PFXTime", lastRenderTime > 0f ? lastRenderTime : 0f);
+            voxelCS.SetVector("_GridN", new Vector4(v.nx, v.ny, v.nz, 0f));
+            voxelCS.SetVector("_LightN", new Vector4(lx, ly, lz, 0f));
+            voxelCS.SetTexture(kBake, "_NoiseTex", noiseTex);
+            voxelCS.SetTexture(kBake, "_OutA", v.gA);
+            voxelCS.SetTexture(kBake, "_OutB", v.gB);
+            voxelCS.Dispatch(kBake, (v.nx + 7) / 8, (v.ny + 7) / 8, (v.nz + 3) / 4);
+            voxelCS.SetTexture(kLight, "_GridA", v.gA);
+            voxelCS.SetTexture(kLight, "_OutL", v.gL);
+            voxelCS.Dispatch(kLight, (lx + 3) / 4, (ly + 3) / 4, (lz + 3) / 4);
+        }
+
+        // ---------- drawing: command buffer on the camera, reduced resolution ----------
+        // Per camera and frame (recorded right before the camera culls, when all transforms are final):
+        // scene depth into a small buffer, every visible volume as a full-screen pass into a small colour buffer (far to near,
+        // premultiplied), then upsampled by depth onto the image after the transparent objects.
+        public Material compMat;
+        public bool drawSmoke = true;     // viewer measurement: false = the scene without the smoke
+        readonly Dictionary<Camera, CommandBuffer> camCb = new Dictionary<Camera, CommandBuffer>();
+        readonly List<Volume> drawList = new List<Volume>();
+        static readonly int idLow = Shader.PropertyToID("_PFXLow"), idDepth = Shader.PropertyToID("_PFXDepth"), idW2O = Shader.PropertyToID("_PFXW2O"),
+            idCamPos = Shader.PropertyToID("_PFXCamPos"), idCamRight = Shader.PropertyToID("_PFXCamRight"), idCamUp = Shader.PropertyToID("_PFXCamUp"),
+            idCamFwd = Shader.PropertyToID("_PFXCamFwd"), idProj = Shader.PropertyToID("_PFXProj"), idPix = Shader.PropertyToID("_PFXPix");
+
+        public void AddCamera(Camera cam)
+        {
+            if (cam == null || camCb.ContainsKey(cam)) return;
+            CommandBuffer cb = new CommandBuffer();
+            cb.name = "PlumeFX smoke";
+            cam.AddCommandBuffer(CameraEvent.AfterForwardAlpha, cb);
+            camCb[cam] = cb;
+        }
+
+        public bool HasCamera(Camera cam) { return cam != null && camCb.ContainsKey(cam); }
+
+        public void RemoveCameras()
+        {
+            foreach (KeyValuePair<Camera, CommandBuffer> kv in camCb)
+            {
+                if (kv.Key != null) kv.Key.RemoveCommandBuffer(CameraEvent.AfterForwardAlpha, kv.Value);
+                kv.Value.Release();
+            }
+            camCb.Clear();
+        }
+
+        void OnPreCull(Camera cam)
+        {
+            CommandBuffer cb;
+            if (cam == null || !camCb.TryGetValue(cam, out cb)) return;
+            cb.Clear();
+            if (!drawSmoke || compMat == null) return;
+            drawList.Clear();
+            Vector3 cp = cam.transform.position;
+            foreach (Volume v in volumes)
+            {
+                if (v.dead || !v.visible || v.go == null) continue;
+                v.sortD = (v.go.transform.position - cp).sqrMagnitude;
+                drawList.Add(v);
+            }
+            if (drawList.Count == 0) return;
+            drawList.Sort((a, b) => b.sortD.CompareTo(a.sortD));   // far first
+            float sc = Mathf.Clamp(Cfg.resolution, 0.2f, 1f);
+            int blk = Mathf.Clamp(Mathf.RoundToInt(1f / sc), 1, 4);
+            int w = Mathf.Max(1, (cam.pixelWidth + blk - 1) / blk), h = Mathf.Max(1, (cam.pixelHeight + blk - 1) / blk);
+            cb.GetTemporaryRT(idDepth, w, h, 0, FilterMode.Point, RenderTextureFormat.RFloat);
+            cb.GetTemporaryRT(idLow, w, h, 0, FilterMode.Point, RenderTextureFormat.ARGBHalf);
+            compMat.SetFloat("_PFXBlock", blk);
+            compMat.SetFloat("_PFXDepthK", 12f);
+            cb.Blit(Texture2D.whiteTexture, idDepth, compMat, 0);
+            cb.SetRenderTarget(idLow);
+            cb.ClearRenderTarget(false, true, Color.clear);
+            Transform ct = cam.transform;
+            Matrix4x4 P = cam.projectionMatrix;
+            cb.SetGlobalVector(idCamPos, ct.position);
+            cb.SetGlobalVector(idCamRight, ct.right);
+            cb.SetGlobalVector(idCamUp, ct.up);
+            cb.SetGlobalVector(idCamFwd, ct.forward);
+            cb.SetGlobalVector(idProj, new Vector4(1f / P.m00, 1f / P.m11, P.m02, P.m12));
+            cb.SetGlobalFloat(idPix, 2f / (Mathf.Abs(P.m11) * h));   // size of a small pixel per metre of distance
+            foreach (Volume v in drawList)
+            {
+                cb.SetGlobalMatrix(idW2O, v.go.transform.worldToLocalMatrix);
+                cb.Blit(Texture2D.whiteTexture, idLow, v.mat, 0);
+            }
+            cb.Blit(idLow, BuiltinRenderTextureType.CameraTarget, compMat, 1);
+            cb.ReleaseTemporaryRT(idLow);
+            cb.ReleaseTemporaryRT(idDepth);
         }
 
         static void Kill(UnityEngine.Object o)
@@ -301,15 +484,18 @@ namespace PlumeFX
 
         public void Clear()
         {
-            foreach (Volume v in volumes) Kill(v.go);
+            foreach (Volume v in volumes) { Kill(v.go); Kill(v.mat); KillGrids(v); }
             volumes.Clear();
             plumes.Clear();
         }
 
         public void Dispose()
         {
+            Camera.onPreCull -= OnPreCull;
+            RemoveCameras();
             Clear();
             Kill(mat);
+            Kill(compMat);
         }
 
         // ---------- noise ----------
@@ -353,11 +539,12 @@ namespace PlumeFX
                         byte b = nb[(x + sb) % N + N * ((y + sg) % N + N * ((z + N / 5) % N))];
                         px[x + N * (y + N * z)] = new Color32(r, g, b, 255);
                     }
-            Texture3D t = new Texture3D(N, N, N, TextureFormat.RGBA32, false);
+            // with mipmaps: the ray march filters the fine noise by the size of a pixel (no sparkle at reduced resolution)
+            Texture3D t = new Texture3D(N, N, N, TextureFormat.RGBA32, true);
             t.wrapMode = TextureWrapMode.Repeat;
-            t.filterMode = FilterMode.Bilinear;
+            t.filterMode = FilterMode.Trilinear;
             t.SetPixels32(px);
-            t.Apply(false, true);
+            t.Apply(true, true);
             return t;
         }
 
@@ -427,7 +614,7 @@ namespace PlumeFX
                 int victim = -1;
                 for (int i = 0; i < volumes.Count && victim < 0; i++) if (!volumes[i].open && volumes[i].cloud == null && !volumes[i].dead) victim = i;   // oldest column sections first
                 for (int i = 0; i < volumes.Count && victim < 0; i++) if (!volumes[i].open && !volumes[i].dead) victim = i;
-                if (victim >= 0) { Unlink(volumes[victim]); Kill(volumes[victim].go); volumes.RemoveAt(victim); }
+                if (victim >= 0) { Unlink(volumes[victim]); Kill(volumes[victim].go); Kill(volumes[victim].mat); KillGrids(volumes[victim]); volumes.RemoveAt(victim); }
                 if (volumes.Count >= Cfg.maxVolumes) return null;
             }
             Volume v = new Volume();
@@ -439,9 +626,10 @@ namespace PlumeFX
             v.go.layer = 0;
             if (bodyT != null) v.go.transform.SetParent(bodyT, false);
             v.go.AddComponent<MeshFilter>().sharedMesh = cube;
+            v.mat = new Material(mat);
             v.mr = v.go.AddComponent<MeshRenderer>();
-            v.mr.sharedMaterial = mat;
-            v.mr.shadowCastingMode = Cfg.shadows ? UnityEngine.Rendering.ShadowCastingMode.On : UnityEngine.Rendering.ShadowCastingMode.Off;
+            v.mr.sharedMaterial = v.mat;
+            v.mr.shadowCastingMode = ShadowCastingMode.ShadowsOnly;
             v.mr.receiveShadows = false;
             v.mr.enabled = false;
             volumes.Add(v);
@@ -463,6 +651,8 @@ namespace PlumeFX
                 if (!v.dead) continue;
                 Unlink(v);
                 Kill(v.go);
+                Kill(v.mat);
+                KillGrids(v);
                 volumes.RemoveAt(i);
             }
         }
@@ -877,7 +1067,7 @@ namespace PlumeFX
         public string DebugState()
         {
             int vis = 0, pts = 0;
-            foreach (Volume v in volumes) { if (v.mr != null && v.mr.enabled) vis++; pts += v.pts.Count; }
+            foreach (Volume v in volumes) { if (v.visible) vis++; pts += v.pts.Count; }
             string s = "volumes=" + volumes.Count + " visible=" + vis + " points=" + pts + " rebuilt=" + statUpdated;
             foreach (KeyValuePair<string, Plume> kv in plumes)
             {
@@ -911,9 +1101,10 @@ namespace PlumeFX
         // Young, open and near-camera volumes every frame; old, distant ones collect the time and catch up when recomputed
         static bool IsActive(Volume v)
         {
-            if (v.open || v.jet || v.nearCam) return true;
-            if (v.cloud != null && (v.cloud.feeding || v.cloud.age < 90f)) return true;
-            return v.newestAge < 8f && v.camDist < 3000f;   // young, distant sections: staggered (every 2 frames)
+            // every frame: the section being emitted, the jet and the young ground cloud; the rest (near the camera, young
+            // sections) every second frame within the bake budget
+            if (v.open || v.jet) return true;
+            return v.cloud != null && (v.cloud.feeding || v.cloud.age < 90f);
         }
 
         public void Simulate(float dtUT, float dt, Vector3 windL)
@@ -1423,28 +1614,34 @@ namespace PlumeFX
             Vector3 sunL = bt.InverseTransformDirection(sunW).normalized;
             int n = volumes.Count;
             int budget = Cfg.updateBudget;
+            long cellsLeft = BakeCellsPerFrame;   // renderer v2: every rebuild bakes the grids - the optional ones share this budget
             statUpdated = 0;
             if (n > 0) rrStart = ((rrStart % n) + n) % n;
             for (int k = 0; k < n; k++)
             {
                 Volume v = volumes[(rrStart + k) % n];
                 if (v.dead) continue;
+                v.camDist = Mathf.Max(0f, (v.boxC - camL).magnitude - v.radiusMax);
                 bool upd = forceAll || IsActive(v) || frame - v.lastUpd > 100000;
-                if (!upd && budget > 0)
+                if (!upd && budget > 0 && cellsLeft > 0)
                 {
+                    // near the camera and young smoke every second frame, the rest rarer; the round robin and the cell
+                    // budget keep the baking per frame bounded however long the trail is
                     float dist = Mathf.Max(0f, (v.boxC - camL).magnitude - v.radiusMax);
-                    int interval = (dist < 2000f || v.newestAge < 8f) ? 2 : dist < 10000f ? 4 : dist < 50000f ? 8 : 16;
+                    int interval = (v.nearCam || dist < 2000f || v.newestAge < 8f) ? 2 : dist < 10000f ? 4 : dist < 50000f ? 8 : 16;
                     if (frame - v.lastUpd >= interval) { upd = true; budget--; }
                 }
                 if (upd)
                 {
                     if (v.accUT > 0f || v.accDt > 0f) SimVolume(v);   // catch up on accumulated time
-                    if (v.dead) { v.mr.enabled = false; continue; }
+                    if (v.dead) { v.mr.enabled = false; v.visible = false; continue; }
                     v.drawable = BuildVolume(v, sunL);
                     v.lastUpd = frame;
                     statUpdated++;
+                    cellsLeft -= (long)v.nx * v.ny * v.nz;
                 }
-                v.mr.enabled = v.drawable && Visible(v, camL);
+                v.visible = v.drawable && Visible(v, camL);
+                v.mr.enabled = v.visible && Cfg.shadows;
                 v.camDist = Mathf.Max(0f, (v.boxC - camL).magnitude - v.radiusMax);
                 v.nearCam = v.camDist < 1500f;
             }
@@ -1732,6 +1929,7 @@ namespace PlumeFX
                 cRh = v.cloud.extH; cHc = v.cloud.extV;
             }
             SetCommon(v, sunL, rRefV, rMinV, eN, nf, fadeIn, fadeOut, lightCount);
+            Bake(v, rRefV, rMinV);
             return true;
         }
 
@@ -1771,7 +1969,8 @@ namespace PlumeFX
             }
             float extRef = (ow != null && ow.extRef > 0f) ? ow.extRef : rRef;
 
-            MaterialPropertyBlock b = v.mpb;
+            Props b = props;
+            b.m = v.mat;
             b.SetVectorArray("_Pts", bufP);
             b.SetVectorArray("_PtsB", bufB);
             b.SetVectorArray("_PtsC", bufC);
@@ -1788,6 +1987,7 @@ namespace PlumeFX
             b.SetVector("_BoxMin", -v.boxS * 0.5f);
             b.SetVector("_BoxMax", v.boxS * 0.5f);
             b.SetVector("_BoxSize", v.go.transform.lossyScale);
+            b.SetVector("_BoxInv", new Vector4(1f / Mathf.Max(v.boxS.x, 1e-3f), 1f / Mathf.Max(v.boxS.y, 1e-3f), 1f / Mathf.Max(v.boxS.z, 1e-3f), 0f));
             b.SetVector("_Up", up);
             b.SetVector("_SunDir", sunL);
             b.SetVector("_SunColor", sc);
@@ -1844,7 +2044,6 @@ namespace PlumeFX
             b.SetVectorArray("_Glow", bufG);
             b.SetVectorArray("_GlowB", bufG2);
             b.SetVector("_GlowColor", new Color(1f, 0.62f, 0.3f));
-            v.mr.SetPropertyBlock(b);
         }
     }
 }

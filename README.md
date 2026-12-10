@@ -64,6 +64,10 @@ such as the Space Shuttle's.
   The flame glows on the smoke around it.
 - The smoke casts shadows on the ground and on vessels, and terrain and buildings hide it correctly.
 - Column, jets and ground cloud that overlap are drawn as one volume, so there are no sorting errors between them.
+- Each volume's coarse smoke and its light are baked into 3D grids on the GPU (compute shader) whenever it changes; the
+  ray march samples them and adds the fine structure from noise per sample. Only the narrow jet at the nozzle and the
+  flame are still computed from their shapes. The smoke is drawn at half resolution and upsampled along the depth of
+  the scene, so it stays in front of and behind the rocket, the tower and the terrain where it should.
 
 ## Settings
 
@@ -79,6 +83,7 @@ ones you are most likely to change:
 | `fire`, `flameBoost`, `fireBoost` | `3`, `14`, `1.4` | Brightness of the exhaust and the extra length and brightness of the flame near the ground. |
 | `columnCloudStyle` | `1` | Column with large connected billows like the ground cloud. `0` gives finer, more ragged billows. |
 | `shadows` | `true` | The smoke casts shadows. |
+| `resolution` | `0.5` | Fraction of the screen resolution (per axis) the smoke is computed at. `1` is sharper and costs about three times as much. |
 | `steps`, `shadowSteps` | `64`, `4` | Ray-marching quality. |
 | `maxVolumes`, `maxDistance` | `0`, `600000` | Limits on smoke sections (`0` = unlimited) and draw distance in m. |
 | `srbStrength`, `keroloxStrength`, `methaloxStrength`, `hydrogenStrength` | `1`, `0`, `0`, `0` | Smoke per propellant type. Only solid fuel is tuned; the others are experimental. |
@@ -86,11 +91,12 @@ ones you are most likely to change:
 
 ## Performance
 
-PlumeFX is a ray marcher, so it costs GPU time, mostly while a large ground cloud fills the screen. In the preview
-renderer (960x640) a launch with four boosters and the cloud in view takes about 5 to 10 ms of GPU time per frame.
-The CPU side stays well below 1 ms. Old, distant trail sections are recomputed only rarely, and smoke behind the
-planet's horizon or very thin smoke is not drawn at all. If your frame rate drops, lower `steps` or `shadowSteps`,
-or turn off `shadows`.
+PlumeFX is a ray marcher, so it costs GPU time, mostly while a large ground cloud fills the screen. Measured in KSP at
+2560x1440 with the stock Learstar A1 (four Kickbacks) on an RTX 5090: liftoff with the cloud filling the view at
+100 fps against 136 fps without PlumeFX (1 % lows 79 against 108), about 2.6 ms per frame; the climb at 112 against
+146 fps. Baking the grids is limited per frame, old and distant trail sections are recomputed only rarely, and smoke
+behind the planet's horizon is not drawn. If your frame rate drops, lower `resolution` (e.g. 0.35) or `steps`, or turn
+off `shadows`.
 
 ## Building
 

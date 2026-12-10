@@ -28,8 +28,10 @@ public static class PlumePreviewMenu
         }
         EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
         Shader shader = AssetDatabase.LoadAssetAtPath<Shader>("Assets/Shaders/PlumeFXSmoke.shader");
+        Shader composite = AssetDatabase.LoadAssetAtPath<Shader>("Assets/Shaders/PlumeFXComposite.shader");
+        ComputeShader voxel = AssetDatabase.LoadAssetAtPath<ComputeShader>("Assets/Shaders/PlumeFXVoxel.compute");
         string outDir = Path.GetFullPath(Path.Combine(Application.dataPath, "../Preview"));
         float[] shots = shotsArg ?? new float[] { 0.5f, 1.5f, 3f, 5f, 8f, 12f, 16f, 20f, 30f, 45f, 60f };
-        PlumeFX.PlumePreviewRunner.Run(shader, outDir, duration, shots, video, w, h);
+        PlumeFX.PlumePreviewRunner.Run(shader, composite, voxel, outDir, duration, shots, video, w, h);
     }
 }

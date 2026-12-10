@@ -12,6 +12,11 @@
   Before, a part of it also went to the closed sides, e.g. onto the ramp west of the KSC pad at level 2 and 3.
 - Preview and viewer: the KSC launch pad at levels 1-3 as measured in game (height field and trench exits),
   selectable in the viewer; `PFX_PAD=1..3` for the batch preview.
+- New renderer, much faster: each smoke volume's coarse density and light are baked into 3D grids by a compute shader
+  when it changes, and the ray march samples them instead of evaluating every billow and shadow ray per sample. The
+  smoke is drawn at half resolution (new setting `resolution`) and upsampled along the scene depth. In KSP at
+  2560x1440 a Learstar A1 liftoff went from 38 to 100 fps (1 % lows 22 to 79; 136 fps without PlumeFX). The look stays
+  the same apart from slightly softer edges.
 
 ## 1.0.0 (2026-10-05)
 

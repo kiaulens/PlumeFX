@@ -20,6 +20,8 @@ public static class BuildViewer
         GameObject go = new GameObject("PlumeFX Viewer");
         PlumeFX.PlumeViewer viewer = go.AddComponent<PlumeFX.PlumeViewer>();
         viewer.smokeShader = AssetDatabase.LoadAssetAtPath<Shader>("Assets/Shaders/PlumeFXSmoke.shader");
+        viewer.compositeShader = AssetDatabase.LoadAssetAtPath<Shader>("Assets/Shaders/PlumeFXComposite.shader");
+        viewer.voxelShader = AssetDatabase.LoadAssetAtPath<ComputeShader>("Assets/Shaders/PlumeFXVoxel.compute");
         viewer.standardMaterial = standard;
         viewer.skyMaterial = sky;
         string scenePath = Dir + "/Viewer.unity";

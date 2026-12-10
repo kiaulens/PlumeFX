@@ -61,6 +61,7 @@ namespace PlumeFX
                 n.TryGetValue("updateBudget", ref updateBudget);
                 n.TryGetValue("maxVolumes", ref maxVolumes);
                 n.TryGetValue("useDepth", ref useDepth);
+                n.TryGetValue("resolution", ref resolution);
                 n.TryGetValue("srbStrength", ref srbStrength);
                 n.TryGetValue("keroloxStrength", ref keroloxStrength);
                 n.TryGetValue("methaloxStrength", ref methaloxStrength);
@@ -113,7 +114,8 @@ namespace PlumeFX
     public class PlumeFXController : MonoBehaviour
     {
         const int TerrainMask = 1 << 15;
-        static Shader smokeShader;
+        static Shader smokeShader, compositeShader;
+        static ComputeShader voxelShader;
         static Texture3D noiseTex;
         static bool loadTried;
 
@@ -138,12 +140,14 @@ namespace PlumeFX
                 GameObject tmp = GameObject.CreatePrimitive(PrimitiveType.Cube);
                 Mesh cube = tmp.GetComponent<MeshFilter>().sharedMesh;
                 Destroy(tmp);
-                sys = new PlumeSystem(smokeShader, noiseTex, cube);
+                sys = new PlumeSystem(smokeShader, compositeShader, voxelShader, noiseTex, cube);
                 sys.groundHit = GroundHit;
                 sys.surfaceRadius = SurfaceRadius;
             }
             lastUT = Planetarium.GetUniversalTime();
-            Cfg.Log("loaded, enabled=" + Cfg.enabled + " shader=" + (smokeShader != null ? smokeShader.name + (smokeShader.isSupported ? " (ok)" : " (NOT supported)") : "MISSING"));
+            Cfg.Log("loaded, enabled=" + Cfg.enabled + " shader=" + (smokeShader != null ? smokeShader.name + (smokeShader.isSupported ? " (ok)" : " (NOT supported)") : "MISSING")
+                    + " composite=" + (compositeShader != null ? (compositeShader.isSupported ? "ok" : "NOT supported") : "MISSING")
+                    + " voxel=" + (voxelShader != null ? (SystemInfo.supportsComputeShaders ? "ok" : "no compute support") : "MISSING") + " resolution=" + Cfg.resolution.ToString("0.##"));
         }
 
         void OnDestroy()
@@ -159,7 +163,12 @@ namespace PlumeFX
             string path = Path.Combine(Path.Combine(dir, ".."), Path.Combine("Shaders", "plumefx.shaders"));
             AssetBundle ab = AssetBundle.LoadFromFile(Path.GetFullPath(path));
             if (ab == null) { Debug.Log("[PlumeFX] AssetBundle not found: " + path); return; }
-            foreach (Shader s in ab.LoadAllAssets<Shader>()) if (s.name == "PlumeFX/Smoke") smokeShader = s;
+            foreach (Shader s in ab.LoadAllAssets<Shader>())
+            {
+                if (s.name == "PlumeFX/Smoke") smokeShader = s;
+                else if (s.name == "PlumeFX/Composite") compositeShader = s;
+            }
+            foreach (ComputeShader c in ab.LoadAllAssets<ComputeShader>()) if (c.name == "PlumeFXVoxel") voxelShader = c;
             ab.Unload(false);
             noiseTex = PlumeSystem.MakeNoise(64);
         }
@@ -177,6 +186,7 @@ namespace PlumeFX
             if (Time.time >= nextScan) { Scan(); nextScan = Time.time + 1f; }
             if (Time.time >= nextPadScan) { ScanPads(); nextPadScan = Time.time + 5f; }
             Camera cam = FlightCamera.fetch != null ? FlightCamera.fetch.mainCamera : null;
+            if (cam != null && !sys.HasCamera(cam)) { sys.AddCamera(cam); Cfg.Log("drawing on camera " + cam.name + " (" + cam.actualRenderingPath + ")"); }
             if (Cfg.useDepth && FlightCamera.fetch != null)
             {
                 // depth texture for all flight cameras: distant smoke (view from orbit) is hidden by the terrain too

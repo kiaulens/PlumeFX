@@ -2,9 +2,12 @@
 
 Unity **2019.4.18f1** project (the Unity version of KSP 1.12) with:
 
-- `Assets/Shaders/PlumeFXSmoke.shader`: the smoke shader. `Assets/Editor/BuildBundles.cs` packs it into
-  `Build/plumefx.shaders` (`build.ps1 -Shaders` in the repository root does that and copies the bundle into
-  `GameData/PlumeFX/Shaders`).
+- `Assets/Shaders/`: `PlumeFXSmoke.shader` (the ray march, one full-screen pass per volume at reduced resolution, and
+  the shadow caster), `PlumeFXVoxel.compute` (bakes a volume's coarse smoke and light into 3D grids),
+  `PlumeFXComposite.shader` (scene depth into the small buffer, upsampling by depth onto the image) and
+  `PlumeFXCommon.cginc` (elements, noise and density, shared by shader and compute shader).
+  `Assets/Editor/BuildBundles.cs` packs them into `Build/plumefx.shaders` (`build.ps1 -Shaders` in the repository root
+  does that and copies the bundle into `GameData/PlumeFX/Shaders`).
 - `Assets/PlumeFX/Core/PlumeCore.cs`: the smoke logic. It has no KSP references and is compiled into the plugin
   together with `Source/PlumeFX.cs`.
 - `Assets/PlumeFX/Preview/PlumePreviewRunner.cs`: an offline preview that launches a rocket in a simple scene (a
@@ -76,6 +79,9 @@ plugin does).
 builds `Viewer/PlumeFX Viewer.exe` (repository root, not committed); `Assets/PlumeFX/Viewer/Viewer.unity` also runs in the
 editor's Play mode. Keys: Space play/pause, R restart, Tab next view, F free camera (right mouse button orbits, middle
 button pans, wheel zooms), H panel. Screenshots go to `Viewer/Screenshots`. For a scripted check:
-`"PlumeFX Viewer.exe" -view launch -time 8 -screenshot shot.png -measure` renders that moment, saves it and quits.
+`"PlumeFX Viewer.exe" -view launch -time 8 -screenshot shot.png -measure` renders that moment, saves it and quits
+(`-settings <file>` takes another Settings.cfg, `-debug <n>` a shader debug mode, 6 = steps per pixel as colour). The
+measurement rebuilds and bakes every volume in each timed frame, so it includes the cost of updating the smoke, and
+the log line lists the grid sizes.
 The viewer shows the smoke without KSP's post-processing (TUFX), atmosphere (Scatterer) and lighting (Deferred), so
 the final colours and brightness still need a look in the game.

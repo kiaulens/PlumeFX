@@ -1,0 +1,67 @@
+// PlumeFX - bakes a smoke volume into voxel grids (renderer v2), once per update of the volume:
+// Bake:  the coarse smoke (elements, displacement, coarse billows) at every cell centre -> grids A and B
+//        (layout in PlumeFXCommon.cginc). Each thread group first collects the elements whose hull touches its block.
+// Light: per cell of the light grid the transmittance towards the sun, multiple scattering and ambient occlusion,
+//        sampled from grid A -> grid L. The ray march then needs one fetch for the light of a sample.
+#pragma kernel Bake
+#pragma kernel Light
+
+Texture3D<float4> _NoiseTex;
+SamplerState sampler_NoiseTex;
+#define PFX_NOISE(q) _NoiseTex.SampleLevel(sampler_NoiseTex, (q), 0)
+#define PFX_NOISE_LOD(q, l) _NoiseTex.SampleLevel(sampler_NoiseTex, (q), (l))
+#include "PlumeFXCommon.cginc"
+
+RWTexture3D<float4> _OutA;                 // half floats (signed shape value)
+RWTexture3D<unorm float4> _OutB, _OutL;    // 8 bit (shares, transmittances)
+float3 _GridN;       // cells of grids A and B
+float3 _LightN;      // cells of grid L
+float3 _SunDir;
+float _ShadowSteps, _ShadowLen;
+
+groupshared uint gsMask[4];
+
+[numthreads(8, 8, 4)]
+void Bake(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
+{
+    if (gi < 4) gsMask[gi] = 0u;
+    GroupMemoryBarrierWithGroupSync();
+    float3 cell = (_BoxMax - _BoxMin) / _GridN;
+    float3 g0 = _BoxMin + float3(gid * uint3(8, 8, 4)) * cell;
+    float3 g1 = g0 + float3(8.0, 8.0, 4.0) * cell;
+    if (gi < 128 && (float)gi < _Count)
+    {
+        float4 bs = _PtsD[gi];
+        if (bs.w > 0.0)
+        {
+            float3 q = clamp(bs.xyz, g0, g1) - bs.xyz;
+            if (dot(q, q) <= bs.w * bs.w) InterlockedOr(gsMask[gi >> 5], 1u << (gi & 31u));
+        }
+    }
+    GroupMemoryBarrierWithGroupSync();
+    gMaskP = uint4(gsMask[0], gsMask[1], gsMask[2], gsMask[3]);
+    gMaskL = gMaskP;
+    if (any((float3)id >= _GridN)) return;
+    float3 p = _BoxMin + ((float3)id + 0.5) * cell;
+    float4 A, B;
+    coarseAt(p, A, B);
+    _OutA[id] = A;
+    _OutB[id] = B;
+}
+
+[numthreads(4, 4, 4)]
+void Light(uint3 id : SV_DispatchThreadID)
+{
+    if (any((float3)id >= _LightN)) return;
+    float3 cell = (_BoxMax - _BoxMin) / _LightN;
+    float3 p = _BoxMin + ((float3)id + 0.5) * cell;
+    float od = 0.0;
+    int nss = (int)_ShadowSteps;
+    [loop] for (int s = 1; s <= nss; s++) od += densLightGrid(p + _SunDir * (_ShadowLen * s));
+    float odS = od * _Extinction * _ShadowLen;
+    float Ts = exp(-odS);
+    float Tms = exp(-odS * 0.25) * 0.22 + exp(-odS * 0.06) * 0.1;
+    // sky light from above (the part from the side, towards the camera, adds the ray march: the grid does not know the view)
+    float odUp = 2.0 * densLightGrid(p + _Up * (_ShadowLen * 2.5));
+    _OutL[id] = float4(Ts, Tms, exp(-odUp * _Extinction * _ShadowLen * 0.5), 0.0);
+}

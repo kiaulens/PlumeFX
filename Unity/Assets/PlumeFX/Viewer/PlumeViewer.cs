@@ -19,7 +19,8 @@ namespace PlumeFX
 {
     public class PlumeViewer : MonoBehaviour
     {
-        public Shader smokeShader;
+        public Shader smokeShader, compositeShader;
+        public ComputeShader voxelShader;
         public Material standardMaterial, skyMaterial;
 
         const float DT = 0.02f;                  // simulation step, like KSP's physics
@@ -71,7 +72,8 @@ namespace PlumeFX
             Application.runInBackground = true;
             QualitySettings.vSyncCount = 0;
             Application.targetFrameRate = 240;
-            Shader.SetGlobalFloat("_PFXDebug", 0f);
+            float dbgMode;
+            Shader.SetGlobalFloat("_PFXDebug", float.TryParse(Arg("-debug") ?? "0", NumberStyles.Float, Inv, out dbgMode) ? dbgMode : 0f);
             Cfg.debugLog = false;
 
             string root = Path.GetFullPath(Path.Combine(Application.dataPath, ".."));   // the exe's folder, or Unity/ in the editor
@@ -137,7 +139,8 @@ namespace PlumeFX
             if (sys != null) sys.Dispose();
             UnityEngine.Random.InitState(42);
             SmokeType.Init();
-            sys = new PlumeSystem(smokeShader, noise, cube);
+            sys = new PlumeSystem(smokeShader, compositeShader, voxelShader, noise, cube);
+            sys.AddCamera(cam);
             sys.bodyRadius = PreviewScene.R;
             sys.surfaceRadius = delegate (Vector3 local) { return PreviewScene.R + 0.6f; };
             sys.groundHit = scene.GroundHit;
@@ -278,7 +281,7 @@ namespace PlumeFX
             Destroy(px);
             double withAvg = (with + with2) * 0.5;
             measureText = string.Format(Inv, "{0}x{1}: scene without smoke {2:0.0} ms ({3:0} fps), with smoke {4:0.0} ms ({5:0} fps): the smoke costs {6:0.0} ms per frame ({7} volumes)",
-                w, h, without, 1000.0 / without, withAvg, 1000.0 / withAvg, withAvg - without, sys.volumes.Count);
+                w, h, without, 1000.0 / without, withAvg, 1000.0 / withAvg, withAvg - without, sys.volumes.Count) + ", " + sys.GridStats();
             Status("Measured at t = " + t.ToString("0.0", Inv) + " s: " + measureText);
             playing = was;
         }
@@ -289,13 +292,23 @@ namespace PlumeFX
             if (!smoke)
                 foreach (Volume v in sys.volumes)
                     if (v.mr != null && v.mr.enabled) { v.mr.enabled = false; hidden.Add(v.mr); }
-            for (int i = 0; i < 8; i++) RenderOnce(rt, px);
+            sys.drawSmoke = smoke;
+            for (int i = 0; i < 8; i++) { if (smoke) Rebuild(); RenderOnce(rt, px); }
             Stopwatch sw = Stopwatch.StartNew();
             const int n = 40;
-            for (int i = 0; i < n; i++) RenderOnce(rt, px);
+            for (int i = 0; i < n; i++) { if (smoke) Rebuild(); RenderOnce(rt, px); }
             sw.Stop();
+            sys.drawSmoke = true;
             foreach (MeshRenderer mr in hidden) mr.enabled = true;
             return sw.Elapsed.TotalMilliseconds / n;
+        }
+
+        // with the smoke: rebuild and bake every volume as in a frame of the running launch (CPU and GPU cost of the update)
+        void Rebuild()
+        {
+            sys.forceAll = true;
+            sys.Render(scene.body, cam.transform.position, scene.SunW, t + carry);
+            sys.forceAll = false;
         }
 
         void RenderOnce(RenderTexture rt, Texture2D px)
