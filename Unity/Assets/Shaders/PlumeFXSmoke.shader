@@ -50,8 +50,9 @@ Shader "PlumeFX/Smoke"
         float _Crevice;        // darkening of the crevices between the small lumps (0..1)
         float4 _PFXRect;       // screen rectangle of this volume (uv x0, y0, x1, y1): only these pixels are drawn
         float4 _PFXLowTS;      // small buffer: xy 1 / size, zw size
-        float4 _PFXTemporal;   // x step factor of the lean pass in the smoke, y frame index 0..63 of the pixel pattern,
-                               // z 1 = temporal (samples offset per pixel and frame, averaged by the history), w step factor through air
+        float4 _PFXTemporal;   // x step factor of the lean pass in the smoke, y offset of this frame (golden-ratio sequence),
+                               // z 1 + frame index 0..63 = temporal (samples offset per pixel and frame, averaged by the history; 0 = off),
+                               // w step factor through air
 
         struct v2fq { float4 pos : SV_POSITION; };
         struct fout { float4 c : SV_Target0; float4 z : SV_Target1; };
@@ -197,7 +198,7 @@ Shader "PlumeFX/Smoke"
                 float3 A = _FlA[fi].xyz, B = _FlB[fi].xyz;
                 // the flame and the glowing smoke around it (heatAt: up to 1.45 x the flame length, 1.5 x its widening radius)
                 float wI = _FlScale.z;
-                float rf = max(_FlA[fi].w * (1.4 + 3.0 * wI) * 1.8, _FlA[fi].w * (1.0 + (1.0 + 2.2 * wI) * 1.45) * 1.5) + 0.5;
+                float rf = max(_FlA[fi].w * (1.05 + (0.8 + 3.2 * wI) * 1.25) * 1.45, _FlA[fi].w * (1.0 + (1.0 + 2.2 * wI) * 1.45) * 1.5) + 0.5;
                 float c0, c1;
                 if (capsuleSpan(ro, rd, A, A + (B - A) * 1.45, rf, c0, c1)) { tFl0 = min(tFl0, c0); tFl1 = max(tFl1, c1); }
             }
@@ -231,7 +232,9 @@ Shader "PlumeFX/Smoke"
             // without temporal no per-pixel offset of the start: at reduced resolution it shows as grain (the entry search
             // keeps the surface free of terraces); only the first sample behind the surface is offset a little.
             // Temporal: the offset changes every frame (interleaved gradient noise) and the history averages it.
-            float jit = abs(_PFXDebug - 2.0) < 0.5 ? 0.5 : (tempo ? ign(pix + 5.588238 * _PFXTemporal.y) : ign(pix));
+            // (per pixel a golden-ratio sequence over the frames: a few frames already cover the step evenly - the diagonal
+            // shift of the pattern left a grain in thin haze around the camera)
+            float jit = abs(_PFXDebug - 2.0) < 0.5 ? 0.5 : (tempo ? frac(ign(pix + 5.588238 * (_PFXTemporal.z - 1.0)) + _PFXTemporal.y) : ign(pix));
             float st = baseStep;
             float t = tn + st * (tempo ? jit : 0.5);
             // sideways towards the camera (sky light on the side facing the viewer), horizontal

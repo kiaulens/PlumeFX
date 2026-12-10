@@ -477,14 +477,15 @@ void flameAt(float3 p, out float3 em, out float sig)
         float3 ax = _FlB[i].xyz - A;
         float L2 = max(dot(ax, ax), 1e-4);
         float u = dot(p - A, ax) / L2;
-        if (u <= 0.0 || u >= 1.0) continue;
+        if (u <= 0.0 || u >= 1.25) continue;
         float R = _FlA[i].w;
         float3 rv = p - A - ax * u;
         float rho = length(rv);
-        // as wide as the nozzle exit, widens, tapers towards the tip. On the ground (wI) wider and longer
-        // blazing, like the fire jet of the Shuttle boosters at launch
+        // as wide as the nozzle exit, then a widening cone that runs out into the column head (no candle-like tip: the
+        // flame dissolves into the glowing smoke). On the ground (wI) wider and longer blazing, like the fire jet of the
+        // Shuttle boosters at launch
         float wI = _FlScale.z;
-        float rf = R * (1.05 + (0.45 + 3.0 * wI) * u) * (1.0 - (0.75 - 0.4 * wI) * smoothstep(0.4 + 0.2 * wI, 1.0, u));   // several boosters: the jets merge
+        float rf = R * (1.05 + (0.8 + 3.2 * wI) * u);
         if (rho >= rf * 1.45) continue;
         if (nn < 0.0)
         {
@@ -497,10 +498,12 @@ void flameAt(float3 p, out float3 em, out float sig)
         }
         float c = 1.0 - rho / rf;
         float f = smoothstep(0.0, 0.4, c + (nn - 0.5) * 0.7);   // full width from the nozzle exit on
-        float along = smoothstep(0.0, 0.08 * R * rsqrt(L2), u) * (1.0 - smoothstep(0.3 + 0.3 * nn + 0.3 * wI, 1.0, u));   // run-in of a few cm, not a share of the length
+        // run-in of a few cm (not a share of the length); fades out over the second half and beyond the nominal tip
+        float along = smoothstep(0.0, 0.08 * R * rsqrt(L2), u) * (1.0 - smoothstep(0.25 + 0.25 * nn + 0.2 * wI, 1.2, u));
         float k = f * along;
         if (k <= 0.0) continue;
-        float temp = saturate((0.6 + 0.55 * c + (nn - 0.5) * 0.8) * (1.0 - (0.55 - 0.25 * wI) * u));
+        // white-hot at the nozzle, yellow, orange towards the end: the colour runs on into the glowing smoke of the column head
+        float temp = saturate((0.6 + 0.55 * c + (nn - 0.5) * 0.8) * (1.0 - (0.75 - 0.2 * wI) * u));
         float s = k * 1.3 / rf;
         sig += s;
         em += fireColor(temp) * (s * _FlB[i].w * (0.15 + 0.85 * temp * temp));   // hot cells brighter than cool ones

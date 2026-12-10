@@ -121,7 +121,7 @@ NavMeshSettings:
     debug:
       m_Flags: 0
   m_NavMeshData: {fileID: 0}
---- !u!1 &1197678013
+--- !u!1 &458815115
 GameObject:
   m_ObjectHideFlags: 0
   m_CorrespondingSourceObject: {fileID: 0}
@@ -129,8 +129,8 @@ GameObject:
   m_PrefabAsset: {fileID: 0}
   serializedVersion: 6
   m_Component:
-  - component: {fileID: 1197678015}
-  - component: {fileID: 1197678014}
+  - component: {fileID: 458815117}
+  - component: {fileID: 458815116}
   m_Layer: 0
   m_Name: PlumeFX Viewer
   m_TagString: Untagged
@@ -138,13 +138,13 @@ GameObject:
   m_NavMeshLayer: 0
   m_StaticEditorFlags: 0
   m_IsActive: 1
---- !u!114 &1197678014
+--- !u!114 &458815116
 MonoBehaviour:
   m_ObjectHideFlags: 0
   m_CorrespondingSourceObject: {fileID: 0}
   m_PrefabInstance: {fileID: 0}
   m_PrefabAsset: {fileID: 0}
-  m_GameObject: {fileID: 1197678013}
+  m_GameObject: {fileID: 458815115}
   m_Enabled: 1
   m_EditorHideFlags: 0
   m_Script: {fileID: 11500000, guid: 5af48f7e3a81bc542b42eefc7380a048, type: 3}
@@ -155,13 +155,13 @@ MonoBehaviour:
   voxelShader: {fileID: 7200000, guid: e041b2754bbc25f4a9a93a90085ae13b, type: 3}
   standardMaterial: {fileID: 2100000, guid: a0e89d5c54cf4834dae0fa850154e363, type: 2}
   skyMaterial: {fileID: 2100000, guid: a17d50d79a1be814d8d49eb4c7e1e426, type: 2}
---- !u!4 &1197678015
+--- !u!4 &458815117
 Transform:
   m_ObjectHideFlags: 0
   m_CorrespondingSourceObject: {fileID: 0}
   m_PrefabInstance: {fileID: 0}
   m_PrefabAsset: {fileID: 0}
-  m_GameObject: {fileID: 1197678013}
+  m_GameObject: {fileID: 458815115}
   m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
   m_LocalPosition: {x: 0, y: 0, z: 0}
   m_LocalScale: {x: 1, y: 1, z: 1}

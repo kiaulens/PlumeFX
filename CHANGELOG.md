@@ -45,6 +45,15 @@
   shadow (the faces towards the flame glow, the far side much less), stronger and warmer at the impact.
 - The glowing smoke around the flame fades out gradually beyond the flame tip instead of ending at an edge; the ground
   cloud has a third, finer octave of billows.
+- Transition from the jet into the column: the flame widens as a cone and runs out into the column head instead of
+  ending in a candle-like tip, its colour goes from white-hot over yellow to orange towards the end, the smoke around
+  the jets widens steadily up to the column, and the firelight reaches to the flame tip: flame, glowing smoke and lit
+  smoke now run into each other.
+- Fix: the firelight of the previous change tinted the whole ground cloud orange in daylight (strongly with TUFX). By
+  day it is now weaker (the sunlit smoke outshines it), at night full; it hardly gets through the smoke any more.
+- Fix: grain in thin smoke right around the camera (e.g. the camera inside the column or the cloud). The temporal
+  history was reprojected through the planet's transform in single precision, which near the camera moved it by
+  pixels; now composed in double precision. The offsets of the samples follow a golden-ratio sequence per pixel.
 
 ## 1.0.0 (2026-10-05)
 

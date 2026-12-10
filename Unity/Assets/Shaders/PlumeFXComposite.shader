@@ -144,7 +144,7 @@ Shader "PlumeFX/Composite"
                 // there and whether jet or flame is near
                 float4 m1 = cur, m2 = cur * cur, mn = cur, mx = cur;
                 float aBest = zc.a, zBest = zc.a > 1e-4 ? zc.r / zc.a : 0.0;
-                float heavy = saturate(zc.g);
+                float heavy = saturate(zc.g), heavyN = 0.0;
                 [unroll] for (int k = 0; k < 8; k++)
                 {
                     float2 u2 = uv + NB[k] * _PFXLowTS.xy;
@@ -152,12 +152,14 @@ Shader "PlumeFX/Composite"
                     float4 z = tex2Dlod(_PFXLowZ, float4(u2, 0, 0));
                     m1 += c; m2 += c * c; mn = min(mn, c); mx = max(mx, c);
                     if (z.a > aBest) { aBest = z.a; zBest = z.r / z.a; }
-                    heavy = max(heavy, saturate(z.g));
+                    heavyN = max(heavyN, saturate(z.g));
                 }
                 m1 *= 1.0 / 9.0; m2 *= 1.0 / 9.0;
                 float4 sd = sqrt(max(m2 - m1 * m1, 0.0));
                 float4 lo = max(mn, m1 - _PFXTResolve.y * sd), hi = min(mx, m1 + _PFXTResolve.y * sd);
-                float w = lerp(_PFXTResolve.x, 1.0, heavy);
+                // jet and flame pixels: no history (they change every frame); next to them half (the edge of the jet does
+                // not drag, and the seam keeps no unaveraged grain)
+                float w = lerp(lerp(_PFXTResolve.x, 0.5, heavyN), 1.0, heavy);
                 if (_PFXTResolve.z < 0.5 || aBest < 0.002) w = 1.0;
                 float4 hist = 0;
                 if (w < 1.0)
@@ -167,6 +169,7 @@ Shader "PlumeFX/Composite"
                     float3 P = _PFXCamPos + rd * zBest;
                     float4 pc = mul(_PFXReproj, float4(P, 1.0));
                     float2 puv = pc.xy / max(pc.w, 1e-6) * 0.5 + 0.5;
+                    if (abs(_PFXDebug - 21.0) < 0.5) return aBest < 0.002 ? 0.0 : float4(saturate(length((puv - uv) * _PFXLowTS.zw) / 4.0), 0.0, 0.0, 1.0);   // debugging: reprojection error (red = 4 small pixels)
                     if (pc.w <= 0.0 || any(puv < 0.0) || any(puv > 1.0)) w = 1.0;
                     else
                     {

@@ -100,8 +100,8 @@ void Light(uint3 id : SV_DispatchThreadID)
     // footprint reaches one cell further): no shadow rays there
     float4 A0 = gridA(p);
     if (A0.x < -0.6) { _OutL[id] = float4(1.0, 0.32, 1.0, gI / (1.0 + gI)); return; }
-    // the firelight's shadow: smoke between this point and the strongest source (four steps, at most 60 m); a fifth of
-    // it still gets through (light scattered inside the cloud) - the faces towards the flame glow, the far side much less
+    // the firelight's shadow: smoke between this point and the strongest source (four steps, at most 60 m); a little of
+    // it still gets through (light scattered inside the cloud) - the faces towards the flame glow, the far side hardly
     if (gI > 0.002)
     {
         float dG = length(toG);
@@ -109,7 +109,7 @@ void Light(uint3 id : SV_DispatchThreadID)
         float span = min(dG, 60.0);
         float odG = 0.0;
         [unroll] for (int k = 1; k <= 4; k++) odG += densLightGrid(p + gd * (span * (k - 0.5) / 4.0));
-        gI *= 0.2 + 0.8 * exp(-odG * _Extinction * span * 0.25);
+        gI *= 0.05 + 0.95 * exp(-odG * _Extinction * span * 0.25);
     }
     float od = 0.0;
     int nss = (int)_ShadowSteps;

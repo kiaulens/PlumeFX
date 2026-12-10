@@ -619,7 +619,7 @@ namespace PlumeFX
         // Temporal accumulation: the lean pass samples each ray with larger steps, offset per pixel and frame; the history of
         // the camera averages the frames (the jet and flame pixels keep fine steps and take no history).
         public static float TemporalStep = 2.5f;      // steps in the smoke: this much larger per frame
-        public static float TemporalAirStep = 1.5f;   // steps through air between the smoke: this much larger
+        public static float TemporalAirStep = 1.0f;   // steps through air between the smoke (larger ones left a grain in thin haze)
         public static float TemporalWeight = 0.2f;    // share of this frame in the result (about the last five frames)
         public static float TemporalClip = 1.5f;      // the history may lie this many standard deviations off the pixels around it
 
@@ -629,8 +629,9 @@ namespace PlumeFX
             public RenderTexture[] hist = new RenderTexture[2], depth = new RenderTexture[2];
             public int cur, w, h, n, lastFrame = -100;
             public bool valid;                // the history of the last frame can be used
-            public Matrix4x4 prevL2C;         // last frame: body-local -> clip space (OpenGL convention)
-            public Vector3 prevPosL, prevFwdL;
+            public Matrix4x4 prevVP;          // last frame: world -> clip space (OpenGL convention)
+            public double[] prevB = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 };   // last frame: the body's local -> world (double: see Record)
+            public Vector3 prevPos, prevFwd;  // last frame: camera position and direction (world of that frame)
         }
 
         public void AddCamera(Camera cam)
@@ -678,6 +679,63 @@ namespace PlumeFX
         }
 
         static bool Lost(RenderTexture rt) { return rt == null || !rt.IsCreated(); }
+
+        // 4x4 matrices in double (row-major) for the reprojection
+        static double[] M2D(Matrix4x4 m)
+        {
+            double[] d = new double[16];
+            for (int r = 0; r < 4; r++) for (int c = 0; c < 4; c++) d[r * 4 + c] = m[r, c];
+            return d;
+        }
+
+        static Matrix4x4 D2M(double[] d)
+        {
+            Matrix4x4 m = new Matrix4x4();
+            for (int r = 0; r < 4; r++) for (int c = 0; c < 4; c++) m[r, c] = (float)d[r * 4 + c];
+            return m;
+        }
+
+        static double[] Mul(double[] a, double[] b)
+        {
+            double[] o = new double[16];
+            for (int r = 0; r < 4; r++)
+                for (int c = 0; c < 4; c++)
+                {
+                    double sum = 0.0;
+                    for (int k = 0; k < 4; k++) sum += a[r * 4 + k] * b[k * 4 + c];
+                    o[r * 4 + c] = sum;
+                }
+            return o;
+        }
+
+        // inverse of an affine matrix (last row 0 0 0 1): inverse of the 3x3 part, translation -inv * t
+        static double[] Inv(double[] m)
+        {
+            double a = m[0], b = m[1], c = m[2], d = m[4], e = m[5], f = m[6], g = m[8], h = m[9], i = m[10];
+            double A = e * i - f * h, B = -(d * i - f * g), C = d * h - e * g;
+            double det = a * A + b * B + c * C;
+            double k = Math.Abs(det) > 1e-30 ? 1.0 / det : 0.0;
+            double[] o = new double[16];
+            o[0] = A * k; o[1] = -(b * i - c * h) * k; o[2] = (b * f - c * e) * k;
+            o[4] = B * k; o[5] = (a * i - c * g) * k; o[6] = -(a * f - c * d) * k;
+            o[8] = C * k; o[9] = -(a * h - b * g) * k; o[10] = (a * e - b * d) * k;
+            double tx = m[3], ty = m[7], tz = m[11];
+            o[3] = -(o[0] * tx + o[1] * ty + o[2] * tz);
+            o[7] = -(o[4] * tx + o[5] * ty + o[6] * tz);
+            o[11] = -(o[8] * tx + o[9] * ty + o[10] * tz);
+            o[15] = 1.0;
+            return o;
+        }
+
+        static Vector3 Pt(double[] m, Vector3 p)
+        {
+            return new Vector3((float)(m[0] * p.x + m[1] * p.y + m[2] * p.z + m[3]), (float)(m[4] * p.x + m[5] * p.y + m[6] * p.z + m[7]), (float)(m[8] * p.x + m[9] * p.y + m[10] * p.z + m[11]));
+        }
+
+        static Vector3 Dir(double[] m, Vector3 v)
+        {
+            return new Vector3((float)(m[0] * v.x + m[1] * v.y + m[2] * v.z), (float)(m[4] * v.x + m[5] * v.y + m[6] * v.z), (float)(m[8] * v.x + m[9] * v.y + m[10] * v.z)).normalized;
+        }
 
         // the box on the screen (uv from the bottom left); false if it lies outside the view; the whole screen if a corner
         // lies behind the camera or right in front of it
@@ -747,11 +805,14 @@ namespace PlumeFX
             int fc = Time.frameCount;
             if (fc - cs.lastFrame > 2) cs.valid = false;
             cs.lastFrame = fc;
-            Matrix4x4 bL2W = bodyT != null ? bodyT.localToWorldMatrix : Matrix4x4.identity;
-            Matrix4x4 bW2L = bodyT != null ? bodyT.worldToLocalMatrix : Matrix4x4.identity;
-            Vector3 posL = bW2L.MultiplyPoint3x4(cp);
-            Vector3 fwdL = bW2L.MultiplyVector(ct.forward).normalized;
-            if ((posL - cs.prevPosL).sqrMagnitude > 2000f * 2000f) cs.valid = false;
+            // The smoke hangs on the body: a point of this frame's world was at D x in the last frame's world, D = last body
+            // local->world x (this body local->world)^-1. Composed in double: the body's centre is hundreds of km away, in
+            // float the translation lost centimetres, which near the camera moved the history by pixels (grain in haze).
+            double[] bNow = M2D(bodyT != null ? bodyT.localToWorldMatrix : Matrix4x4.identity);
+            double[] D = Mul(cs.prevB, Inv(bNow));
+            double[] Di = Inv(D);
+            Vector3 prevPosNow = Pt(Di, cs.prevPos);   // the last camera position in this frame's world
+            if ((prevPosNow - cp).sqrMagnitude > 2000f * 2000f) cs.valid = false;
 
             compMat.SetFloat("_PFXBlock", blk);
             compMat.SetFloat("_PFXDepthK", 12f);
@@ -770,7 +831,7 @@ namespace PlumeFX
             cb.SetGlobalVector(idProj, new Vector4(1f / P.m00, 1f / P.m11, P.m02, P.m12));
             cb.SetGlobalFloat(idPix, 2f / (Mathf.Abs(P.m11) * h));   // size of a small pixel per metre of distance
             cb.SetGlobalVector(idLowTS, new Vector4(1f / w, 1f / h, w, h));
-            cb.SetGlobalVector(idTemporal, new Vector4(TemporalStep, cs.n % 64, temporal ? 1f : 0f, TemporalAirStep));
+            cb.SetGlobalVector(idTemporal, new Vector4(TemporalStep, (float)((cs.n * 0.6180339887) % 1.0), temporal ? 1f + cs.n % 64 : 0f, TemporalAirStep));
             float px = 2f / w, py = 2f / h;   // the rectangle two small pixels larger (filtering, rounding)
             foreach (Volume v in drawList)
             {
@@ -783,9 +844,9 @@ namespace PlumeFX
             }
             if (temporal)
             {
-                cb.SetGlobalMatrix(idReproj, cs.prevL2C * bW2L);
-                cb.SetGlobalVector(idPrevPos, bL2W.MultiplyPoint3x4(cs.prevPosL));
-                cb.SetGlobalVector(idPrevFwd, bL2W.MultiplyVector(cs.prevFwdL));
+                cb.SetGlobalMatrix(idReproj, D2M(Mul(M2D(cs.prevVP), D)));
+                cb.SetGlobalVector(idPrevPos, prevPosNow);
+                cb.SetGlobalVector(idPrevFwd, Dir(Di, cs.prevFwd));
                 cb.SetGlobalVector(idTResolve, new Vector4(TemporalWeight, TemporalClip, cs.valid ? 1f : 0f, 0f));
                 cb.SetGlobalTexture(idHist, cs.hist[prev]);
                 cb.SetGlobalTexture(idDepthPrev, cs.depth[prev]);
@@ -796,9 +857,10 @@ namespace PlumeFX
             cb.ReleaseTemporaryRT(idLow);
             cb.ReleaseTemporaryRT(idLowZ);
             // for the next frame
-            cs.prevL2C = VP * bL2W;
-            cs.prevPosL = posL;
-            cs.prevFwdL = fwdL;
+            cs.prevVP = VP;
+            cs.prevB = bNow;
+            cs.prevPos = cp;
+            cs.prevFwd = ct.forward;
             cs.valid = temporal;
             cs.cur = cur;
             cs.n++;
@@ -1249,7 +1311,7 @@ namespace PlumeFX
                 Vector3 A = bt.InverseTransformPoint(a.nozW[k]);
                 float lk = Lf * rk / R;
                 pl.flames.Add(new Flame { a = A, b = A + dirL * lk, r = rk, bright = bright });
-                if (Cfg.glow > 0f) glows.Add(new Glow { pos = A + dirL * (lk * 0.05f), posB = A + dirL * (lk * 0.75f), strength = Cfg.glow * thr * (1f + 1.5f * boostI) * flick, radius = rk * (3.4f + 6.5f * boostI) });
+                if (Cfg.glow > 0f) glows.Add(new Glow { pos = A + dirL * (lk * 0.05f), posB = A + dirL * (lk * 1.0f), strength = Cfg.glow * thr * (1f + 1.5f * boostI) * flick, radius = rk * (3.4f + 6.5f * boostI) });
             }
 
             // ----- near field -----
@@ -1263,7 +1325,7 @@ namespace PlumeFX
                 float rN = R * 1.2f + spread;   // slightly larger: the eroded edge then lies on the nozzle rim
                 for (int j = 0; j < 3; j++)
                 {
-                    float rr = rN + (rHead - rN) * Mathf.Pow(NX[j], 1.3f);
+                    float rr = rN + (rHead - rN) * NX[j];   // a steady cone up to the column head
                     SetJetPt(pl.vPts[j], emitL + dirL * (NX[j] * H * squeeze), rr, jd * ND[j] * JetThin(NX[j], boostI), NL[j], NJ[j]);
                 }
                 pl.nVirt = 3;
@@ -1288,7 +1350,7 @@ namespace PlumeFX
                         float f = j == 0 ? 1.15f : NX[j - 1];
                         float x = f * mergeX;
                         Vector3 pw = nz + dirL * (x * squeeze) - off * (Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(f)) * 0.65f);
-                        float rr = rk * 1.2f + (rHead * 0.7f - rk * 1.2f) * Mathf.Pow(Mathf.Clamp01(x / H), 1.3f);
+                        float rr = rk * 1.2f + (rHead * 0.7f - rk * 1.2f) * Mathf.Clamp01(x / H);   // a steady cone up to the column head
                         if (j == 0) SetJetPt(pl.jetPts[k * 4], pw, rr, jd * 0.35f, 0.8f, 0.5f);
                         else SetJetPt(pl.jetPts[k * 4 + j], pw, rr, jd * ND[j - 1] * JetThin(NX[j - 1], boostI), NL[j - 1], NJ[j - 1]);
                     }
@@ -1426,7 +1488,7 @@ namespace PlumeFX
                     gc.densBase = densF;
                     // firelight at the impact: the cloud glows from inside there
                     // (inserted first: with several boosters the flames fill the other slots)
-                    if (Cfg.glow > 0f) glows.Insert(0, new Glow { pos = hitL + gc.upL * (gc.rJet * 0.4f), posB = hitL + gc.upL * (gc.rJet * 0.9f), strength = Cfg.glow * (2.2f + 4f * boostI) * S * pl.flick, radius = gc.rJet * (4.5f + 6f * boostI) });
+                    if (Cfg.glow > 0f) glows.Insert(0, new Glow { pos = hitL + gc.upL * (gc.rJet * 0.4f), posB = hitL + gc.upL * (gc.rJet * 0.9f), strength = Cfg.glow * (1.2f + 2f * boostI) * S * pl.flick, radius = gc.rJet * (3.2f + 4f * boostI) });
                 }
             }
             else if (gc != null) gc.feeding = false;
@@ -2447,7 +2509,8 @@ namespace PlumeFX
             {
                 if ((glows[g].pos - c).magnitude > v.radiusMax + (glows[g].posB - glows[g].pos).magnitude + glows[g].radius * 20f) continue;
                 Vector3 a = glows[g].pos - c, b2 = glows[g].posB - c;
-                bufG[gi] = new Vector4(a.x, a.y, a.z, glows[g].strength);
+                // by day the sunlit smoke outshines the firelight (the eye and the camera adapt to the sun): 40 %, at night all of it
+                bufG[gi] = new Vector4(a.x, a.y, a.z, glows[g].strength * Mathf.Lerp(1f, 0.4f, day));
                 bufG2[gi] = new Vector4(b2.x, b2.y, b2.z, glows[g].radius);
                 gi++;
             }
