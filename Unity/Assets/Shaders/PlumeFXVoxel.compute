@@ -94,11 +94,23 @@ void Light(uint3 id : SV_DispatchThreadID)
     if (any((float3)id >= _LightN)) return;
     float3 cell = (_BoxMax - _BoxMin) / _LightN;
     float3 p = _BoxMin + ((float3)id + 0.5) * cell;
-    float gI = glowAt(p);   // firelight, stored as I/(1+I)
+    float3 toG;
+    float gI = glowAt(p, toG);   // firelight, stored as I/(1+I)
     // far outside the smoke the ray march never reads the light (it only lights samples in the smoke, and their trilinear
     // footprint reaches one cell further): no shadow rays there
     float4 A0 = gridA(p);
     if (A0.x < -0.6) { _OutL[id] = float4(1.0, 0.32, 1.0, gI / (1.0 + gI)); return; }
+    // the firelight's shadow: smoke between this point and the strongest source (four steps, at most 60 m); a fifth of
+    // it still gets through (light scattered inside the cloud) - the faces towards the flame glow, the far side much less
+    if (gI > 0.002)
+    {
+        float dG = length(toG);
+        float3 gd = toG / max(dG, 1e-3);
+        float span = min(dG, 60.0);
+        float odG = 0.0;
+        [unroll] for (int k = 1; k <= 4; k++) odG += densLightGrid(p + gd * (span * (k - 0.5) / 4.0));
+        gI *= 0.2 + 0.8 * exp(-odG * _Extinction * span * 0.25);
+    }
     float od = 0.0;
     int nss = (int)_ShadowSteps;
     [loop] for (int s = 1; s <= nss; s++) od += densLightGrid(p + _SunDir * (_ShadowLen * s));

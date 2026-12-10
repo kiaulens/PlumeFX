@@ -195,9 +195,11 @@ Shader "PlumeFX/Smoke"
             [loop] for (int fi = 0; fi < nfl; fi++)
             {
                 float3 A = _FlA[fi].xyz, B = _FlB[fi].xyz;
-                float rf = _FlA[fi].w * (1.4 + 3.0 * _FlScale.z) * 1.8 + 0.5;
+                // the flame and the glowing smoke around it (heatAt: up to 1.45 x the flame length, 1.5 x its widening radius)
+                float wI = _FlScale.z;
+                float rf = max(_FlA[fi].w * (1.4 + 3.0 * wI) * 1.8, _FlA[fi].w * (1.0 + (1.0 + 2.2 * wI) * 1.45) * 1.5) + 0.5;
                 float c0, c1;
-                if (capsuleSpan(ro, rd, A, A + (B - A) * 1.2, rf, c0, c1)) { tFl0 = min(tFl0, c0); tFl1 = max(tFl1, c1); }
+                if (capsuleSpan(ro, rd, A, A + (B - A) * 1.45, rf, c0, c1)) { tFl0 = min(tFl0, c0); tFl1 = max(tFl1, c1); }
             }
             bool flameHit = tFl1 > tn && tFl0 < tf;
             if (heavy != (fineHit || flameHit)) discard;
@@ -332,7 +334,7 @@ Shader "PlumeFX/Smoke"
                         float3 amb = (_AmbientColor + _BounceColor) * lerp(0.55, 1.0, occ);
                         // firelight from grid L: strong = near the flame, whiter; weak = further away, warmer
                         float gI = lg.w / max(1.0 - lg.w, 0.004);
-                        float3 glow = lerp(_GlowColor, float3(1.0, 0.92, 0.75), saturate(gI * 0.5)) * gI;
+                        float3 glow = lerp(_GlowColor, float3(1.0, 0.9, 0.7), saturate(gI * 0.3)) * gI;
                         glow *= crev * (1.0 - 0.7 * jw);   // the exhaust itself glows (fire fog below), not lit flat white by its own flame
                         float3 S = _SmokeColor * (sun + amb + glow);
                         // glowing fog right behind the nozzle: hot spots follow the streaming jet pattern

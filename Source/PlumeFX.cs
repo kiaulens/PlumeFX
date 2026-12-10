@@ -111,6 +111,8 @@ namespace PlumeFX
         public string src = "";
         public bool announced;
         public bool stockFxOff;  // KSP's ground effect of this engine switched off (MuteSurfaceFX)
+        public bool wasOn;       // emitted in the last frame (log when it stops)
+        public Guid vesselId;
     }
 
     [KSPAddon(KSPAddon.Startup.Flight, false)]
@@ -450,6 +452,11 @@ namespace PlumeFX
                 ModuleEngines m = e.m;
                 if (m == null || m.part == null || m.vessel == null || m.vessel.mainBody != body) continue;
                 bool on = m.EngineIgnited && !m.flameout && m.finalThrust > 0.01f && m.thrustTransforms != null && m.thrustTransforms.Count > 0;
+                if (e.wasOn && (!on || m.vessel.id != e.vesselId))
+                    Cfg.Log("Engine " + m.part.partInfo.name + " stopped: ignited=" + m.EngineIgnited + " flameout=" + m.flameout + " thrust=" + m.finalThrust.ToString("F1")
+                            + (m.vessel.id != e.vesselId ? " vessel " + e.vesselId + " -> " + m.vessel.id + " (" + m.vessel.vesselName + ")" : ""));
+                e.wasOn = on;
+                e.vesselId = m.vessel.id;
                 if (!on || e.type == null || e.type.strength <= 0f) continue;
                 int nt = m.thrustTransforms.Count;
                 float tMax = Mathf.Max(1f, m.maxThrust / nt);
@@ -463,7 +470,9 @@ namespace PlumeFX
                     Transform tt = m.thrustTransforms[k];
                     if (tt == null) continue;
                     Vector3 dir = tt.forward;
-                    Vector3 noz = tt.position + dir * e.zExit;   // the jet starts exactly in the exit plane of the nozzle
+                    // the jet starts a little inside the nozzle (the bell hides it there): the flame and the jet grid need a
+                    // short run-in, which would otherwise show as a gap below the nozzle
+                    Vector3 noz = tt.position + dir * (e.zExit - 0.12f * e.d);
                     float w = tMax * thr;
                     a.posSum += noz * w;
                     a.dirSum += dir * w;

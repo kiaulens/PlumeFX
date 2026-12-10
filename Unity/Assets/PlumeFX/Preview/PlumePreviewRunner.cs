@@ -101,6 +101,8 @@ namespace PlumeFX
             // ---------- trajectory ----------
             float dt = 1f / FPS;
             int frame = 0;
+            int gaps = (int)EnvFloat("PFX_GAPS", 0f);
+            if (Environment.GetEnvironmentVariable("PFX_NOHOLD") == "1") PlumeSystem.HoldFrames = 0;
             int nextShot = 0;
             float t = 0f;
             bool cloudLog = Environment.GetEnvironmentVariable("PFX_CLOUDLOG") == "1";
@@ -116,7 +118,9 @@ namespace PlumeFX
             {
                 // move the rocket, then the input as in the plugin (the nozzles combined)
                 float thrust = scene.Move(t, dt);
-                scene.Emit(sys, t, thrust, dt);
+                // PFX_GAPS=n: in the first 3 s every n-th frame without emission (engines without thrust for a frame, as
+                // seen in the game with other engine mods): the plume must be held, not started again
+                if (gaps <= 0 || t > 3f || frame % gaps != 1) scene.Emit(sys, t, thrust, dt); else sys.BeginFrame();
                 Vector3 pos = scene.pos;
                 swSim.Start();
                 sys.EndEmit();

@@ -441,13 +441,14 @@ float heatAt(float3 p)
         float3 ax = _FlB[i].xyz - A;
         float L2 = max(dot(ax, ax), 1e-4);
         float u = dot(p - A, ax) / L2;
-        if (u <= -0.02 || u >= 1.2) continue;
+        if (u <= -0.02 || u >= 1.45) continue;
         float R = _FlA[i].w;
         float rho = length(p - A - ax * saturate(u));
         float wI = _FlScale.z;                      // long, blazing jet on the ground
-        float rf = R * (1.0 + (1.8 + 4.5 * wI) * saturate(u));   // the hot region widens with the jet
-        float along = 1.0 - smoothstep(0.2 + 0.3 * wI, 1.15, u);
-        float radial = 1.0 - smoothstep(0.7, 1.8, rho / rf);
+        float rf = R * (1.0 + (1.0 + 2.2 * wI) * saturate(u));   // the hot region widens with the jet
+        // the glow fades out gradually far beyond the flame tip (no edge between the glowing jet and the smoke)
+        float along = 1.0 - smoothstep(0.15 + 0.25 * wI, 1.4, u);
+        float radial = 1.0 - smoothstep(0.6, 1.5, rho / rf);
         h = max(h, along * radial);
     }
     return h;
@@ -483,7 +484,7 @@ void flameAt(float3 p, out float3 em, out float sig)
         // as wide as the nozzle exit, widens, tapers towards the tip. On the ground (wI) wider and longer
         // blazing, like the fire jet of the Shuttle boosters at launch
         float wI = _FlScale.z;
-        float rf = R * (0.95 + (0.45 + 3.0 * wI) * u) * (1.0 - (0.75 - 0.4 * wI) * smoothstep(0.4 + 0.2 * wI, 1.0, u));   // several boosters: the jets merge
+        float rf = R * (1.05 + (0.45 + 3.0 * wI) * u) * (1.0 - (0.75 - 0.4 * wI) * smoothstep(0.4 + 0.2 * wI, 1.0, u));   // several boosters: the jets merge
         if (rho >= rf * 1.45) continue;
         if (nn < 0.0)
         {
@@ -495,8 +496,8 @@ void flameAt(float3 p, out float3 em, out float sig)
             nn = boilMix(PFX_NOISE(q + o0).r, PFX_NOISE(q + o1).r, b0, b1) * 0.65 + PFX_NOISE(q * 2.1 + 0.37).r * 0.35;
         }
         float c = 1.0 - rho / rf;
-        float f = smoothstep(0.0, 0.55, c + (nn - 0.5) * 0.7);
-        float along = smoothstep(0.0, 0.025, u) * (1.0 - smoothstep(0.3 + 0.3 * nn + 0.3 * wI, 1.0, u));
+        float f = smoothstep(0.0, 0.4, c + (nn - 0.5) * 0.7);   // full width from the nozzle exit on
+        float along = smoothstep(0.0, 0.08 * R * rsqrt(L2), u) * (1.0 - smoothstep(0.3 + 0.3 * nn + 0.3 * wI, 1.0, u));   // run-in of a few cm, not a share of the length
         float k = f * along;
         if (k <= 0.0) continue;
         float temp = saturate((0.6 + 0.55 * c + (nn - 0.5) * 0.8) * (1.0 - (0.55 - 0.25 * wI) * u));
@@ -519,22 +520,27 @@ Texture3D<float4> _JetA, _JetB;
 float3 _JetO, _JetUi, _JetVi, _JetWi;
 SamplerState pfx_linear_clamp_sampler;
 float3 _BoxInv;    // 1 / box size (m)
-float4 _Glow[4];   // firelight of the flames: xyz start, w strength
-float4 _GlowB[4];  // xyz end, w radius
+#define MAXGLOW 8
+float4 _Glow[MAXGLOW];   // firelight of the flames and of the jet's impact on the ground: xyz start, w strength
+float4 _GlowB[MAXGLOW];  // xyz end, w radius
 float3 _GlowColor;
 
-// firelight at p: line sources with a fast falloff (the light stays near the flame); baked into grid L (w)
-float glowAt(float3 p)
+// firelight at p: line sources, inverse-square falloff outside their core radius (a flame lights the whole cloud around
+// it at night); toG = vector to the nearest point of the strongest source (for its shadow). Baked into grid L (w).
+float glowAt(float3 p, out float3 toG)
 {
-    float I = 0.0;
-    [unroll] for (int g = 0; g < 4; g++)
+    float I = 0.0, best = 0.0;
+    toG = float3(0.0, 1.0, 0.0);
+    [unroll] for (int g = 0; g < MAXGLOW; g++)
     {
         float3 ga = _Glow[g].xyz, sg = _GlowB[g].xyz - ga;
         float tg = saturate(dot(p - ga, sg) / max(dot(sg, sg), 1e-4));
         float3 dv = p - (ga + sg * tg);
         float r = _GlowB[g].w;
         float q = 1.0 + dot(dv, dv) / (r * r);
-        I += _Glow[g].w / (q * q);
+        float i = _Glow[g].w / q;
+        I += i;
+        if (i > best) { best = i; toG = -dv; }
     }
     return I;
 }
@@ -617,6 +623,8 @@ float densityAB(float4 A, float4 B, float3 p, float foot, out float nOut, out fl
         float3 qc = (p - _CloudC.xyz) * _CloudP.y + _CloudK;
         float lc = noiseLod(foot, _CloudP.y);
         n1 = noiseN2(qc + _NoiseOffset, lc);
+        // small billows on the billows: a third octave while a pixel can resolve it
+        if (lc < 0.6) n1 = lerp(n1, PFX_NOISE_LOD(qc * 5.3 + 0.71 + _NoiseOffset, lc + 2.4).r, 0.18 * (1.0 - lc / 0.6));
         if (_CloudYoung > 0.5 && B.w > 0.01) n1 = lerp(n1, noiseN2(qc * 2.4 + 0.53 + _NoiseOffset, lc + 1.26), B.w * 0.75);
         n += wC * n1; wSum += wC; w2 += wC * wC;
     }

@@ -211,6 +211,10 @@ namespace PlumeFX
     {
         public Volume column, jet, groundVol;
         public bool touched;
+        public PlumeInput lastIn;         // the last input: held through short gaps in the emission
+        public Transform lastBt;
+        public float lastEmitT;           // real time of the last emission
+        public int idleFrames;            // frames without emission so far
         public string dbg = "";
         // near field as virtual points at the head of the open column: from the head to the nozzle (local)
         public bool jetActive;
@@ -359,7 +363,7 @@ namespace PlumeFX
         public float bodyRadius = 600000f;
         Transform bodyT;
         Vector4[] bufP = new Vector4[Volume.MAXP], bufB = new Vector4[Volume.MAXP], bufC = new Vector4[Volume.MAXP], bufD = new Vector4[Volume.MAXP], bufE = new Vector4[Volume.MAXP];
-        Vector4[] bufG = new Vector4[4], bufG2 = new Vector4[4], bufFA = new Vector4[Volume.MAXF], bufFB = new Vector4[Volume.MAXF];
+        Vector4[] bufG = new Vector4[MaxGlows], bufG2 = new Vector4[MaxGlows], bufFA = new Vector4[Volume.MAXF], bufFB = new Vector4[Volume.MAXF];
         // points of a volume while assembling (local)
         int eN;
         Vector3[] eP = new Vector3[Volume.MAXP];
@@ -383,7 +387,7 @@ namespace PlumeFX
         // near field: nodes from the column head to the nozzle (fraction of the jet length), density, billows, jet pattern
         static readonly float[] NX = { 0.6f, 0.25f, 0f };
         static readonly float[] ND = { 1.35f, 1.45f, 1.5f };
-        static readonly float[] NL = { 0.9f, 0.75f, 0.5f };   // lumpy right from the nozzle (the exhaust in the photos boils from the exit plane on)
+        static readonly float[] NL = { 0.9f, 0.8f, 0.65f };   // lumpy right from the nozzle (the exhaust in the photos boils from the exit plane on)
         static readonly float[] NJ = { 0.75f, 1f, 1f };
 
         public PlumeSystem(Shader shader, Shader composite, ComputeShader voxel, Texture3D noise, Mesh cubeMesh)
@@ -407,7 +411,8 @@ namespace PlumeFX
         Texture3D noiseTex;
         int kBake = -1, kLight = -1, kCoarse = -1, kBakeJet = -1;
         const float MaxCellsHost = 3500000f, MaxCellsOther = 300000f;
-        const float MaxCellsJet = 300000f;        // jet grid (rebuilt with the volume, i.e. every frame while the engines burn)
+        const float MaxCellsJet = 300000f;
+        const int MaxGlows = 8;                   // firelight sources per volume (shader MAXGLOW)        // jet grid (rebuilt with the volume, i.e. every frame while the engines burn)
         const long BakeCellsPerFrame = 2000000;   // optional rebuilds (old sections) per frame
 
         // the uniforms of a volume go to its material (ray march, shadow) and/or, for baking, to the compute shader - each
@@ -432,7 +437,7 @@ namespace PlumeFX
             Shader.SetGlobalFloat("_Steps", Cfg.steps);
             Shader.SetGlobalFloat("_UseDepth", Cfg.useDepth ? 1f : 0f);
             Shader.SetGlobalFloat("_ShadowThreshold", 0.45f);
-            Shader.SetGlobalVector("_GlowColor", new Color(1f, 0.62f, 0.3f));
+            Shader.SetGlobalVector("_GlowColor", new Color(1f, 0.52f, 0.2f));   // warm, orange-red further away
             Shader.SetGlobalFloat("_Boil", Cfg.boil);
             Shader.SetGlobalFloat("_Erosion", 0.48f);
             Shader.SetGlobalFloat("_NoiseMean", NoiseMean);
@@ -1133,7 +1138,7 @@ namespace PlumeFX
 
         static float JetThin(float nx, float boostI)
         {
-            return 1f - boostI * 0.5f * Mathf.Clamp01(1f - nx / 0.7f);   // the glowing exhaust stays dense enough to show its lumps
+            return 1f - boostI * 0.3f * Mathf.Clamp01(1f - nx / 0.7f);   // the glowing exhaust stays dense enough to show its lumps
         }
 
         static void SetJetPt(Pt q, Vector3 pos, float r, float dens, float lumpW, float jetW)
@@ -1145,9 +1150,19 @@ namespace PlumeFX
         // ---------- emitting (one plume) ----------
         public void EmitPlume(string key, PlumeInput a, Transform bt, float dt)
         {
-            bodyT = bt;
             Plume pl;
-            if (!plumes.TryGetValue(key, out pl)) { pl = new Plume(); plumes[key] = pl; }
+            if (!plumes.TryGetValue(key, out pl)) { pl = new Plume(); plumes[key] = pl; Cfg.Log("Plume " + key + " started"); }
+            if (pl.idleFrames > 0) Cfg.Log("Plume " + key + " held over " + pl.idleFrames + " frame(s) without thrust");
+            pl.lastIn = a;
+            pl.lastBt = bt;
+            pl.lastEmitT = Time.unscaledTime;
+            pl.idleFrames = 0;
+            EmitPlume(pl, a, bt, dt);
+        }
+
+        void EmitPlume(Plume pl, PlumeInput a, Transform bt, float dt)
+        {
+            bodyT = bt;
             pl.touched = true;
             SmokeType ty = a.type;
             float rho = a.rho;
@@ -1234,7 +1249,7 @@ namespace PlumeFX
                 Vector3 A = bt.InverseTransformPoint(a.nozW[k]);
                 float lk = Lf * rk / R;
                 pl.flames.Add(new Flame { a = A, b = A + dirL * lk, r = rk, bright = bright });
-                if (Cfg.glow > 0f) glows.Add(new Glow { pos = A + dirL * (lk * 0.05f), posB = A + dirL * (lk * 0.75f), strength = Cfg.glow * thr * (1f + 1.5f * boostI) * flick, radius = rk * (2.6f + 5f * boostI) });
+                if (Cfg.glow > 0f) glows.Add(new Glow { pos = A + dirL * (lk * 0.05f), posB = A + dirL * (lk * 0.75f), strength = Cfg.glow * thr * (1f + 1.5f * boostI) * flick, radius = rk * (3.4f + 6.5f * boostI) });
             }
 
             // ----- near field -----
@@ -1245,7 +1260,7 @@ namespace PlumeFX
             {
                 pl.nJets = 0;
                 // one shared jet: starts exactly at the nozzle exit (as wide as the nozzle), widens towards the column head
-                float rN = R * 1.1f + spread;   // slightly larger: the eroded edge then lies on the nozzle rim
+                float rN = R * 1.2f + spread;   // slightly larger: the eroded edge then lies on the nozzle rim
                 for (int j = 0; j < 3; j++)
                 {
                     float rr = rN + (rHead - rN) * Mathf.Pow(NX[j], 1.3f);
@@ -1273,7 +1288,7 @@ namespace PlumeFX
                         float f = j == 0 ? 1.15f : NX[j - 1];
                         float x = f * mergeX;
                         Vector3 pw = nz + dirL * (x * squeeze) - off * (Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(f)) * 0.65f);
-                        float rr = rk * 1.1f + (rHead * 0.7f - rk * 1.1f) * Mathf.Pow(Mathf.Clamp01(x / H), 1.3f);
+                        float rr = rk * 1.2f + (rHead * 0.7f - rk * 1.2f) * Mathf.Pow(Mathf.Clamp01(x / H), 1.3f);
                         if (j == 0) SetJetPt(pl.jetPts[k * 4], pw, rr, jd * 0.35f, 0.8f, 0.5f);
                         else SetJetPt(pl.jetPts[k * 4 + j], pw, rr, jd * ND[j - 1] * JetThin(NX[j - 1], boostI), NL[j - 1], NJ[j - 1]);
                     }
@@ -1410,7 +1425,8 @@ namespace PlumeFX
                     gc.rJet = Mathf.Max(gc.rJet, dEff * 1.2f + spread);
                     gc.densBase = densF;
                     // firelight at the impact: the cloud glows from inside there
-                    if (Cfg.glow > 0f) glows.Add(new Glow { pos = hitL + gc.upL * (gc.rJet * 0.5f), posB = hitL + gc.upL * (gc.rJet * 0.6f), strength = Cfg.glow * (0.6f + 1.0f * boostI) * S * pl.flick, radius = gc.rJet * (2.6f + 2.5f * boostI) });
+                    // (inserted first: with several boosters the flames fill the other slots)
+                    if (Cfg.glow > 0f) glows.Insert(0, new Glow { pos = hitL + gc.upL * (gc.rJet * 0.4f), posB = hitL + gc.upL * (gc.rJet * 0.9f), strength = Cfg.glow * (2.2f + 4f * boostI) * S * pl.flick, radius = gc.rJet * (4.5f + 6f * boostI) });
                 }
             }
             else if (gc != null) gc.feeding = false;
@@ -1523,14 +1539,27 @@ namespace PlumeFX
             return s;
         }
 
-        // close plumes that were not emitted in this frame any more
+        // Close plumes that were not emitted in this frame any more. A short gap (an engine without thrust for a frame or
+        // two, e.g. while the launch clamps let go, or another mod resetting the engine) does not end the plume: it is held
+        // as it was. Ending it would start a new plume with a new column and ground cloud on top of the old ones.
+        public static int HoldFrames = 30;   // preview PFX_NOHOLD=1: 0 (the old behaviour, for comparison)
+        const float HoldSeconds = 0.25f;
+        readonly List<Plume> held = new List<Plume>();
+
         public void EndEmit()
         {
             List<string> gone = null;
+            held.Clear();
             foreach (KeyValuePair<string, Plume> kv in plumes)
                 if (!kv.Value.touched)
                 {
                     Plume pl = kv.Value;
+                    pl.idleFrames++;
+                    if (pl.lastIn != null && pl.lastBt != null && pl.idleFrames <= HoldFrames && Time.unscaledTime - pl.lastEmitT < HoldSeconds)
+                    {
+                        held.Add(pl);
+                        continue;
+                    }
                     pl.jetActive = false;
                     pl.flames.Clear();
                     pl.nJets = 0;
@@ -1539,8 +1568,10 @@ namespace PlumeFX
                     if (pl.groundVol != null && pl.groundVol.cloud != null) pl.groundVol.cloud.feeding = false;
                     if (gone == null) gone = new List<string>();
                     gone.Add(kv.Key);
+                    Cfg.Log("Plume " + kv.Key + " ended");
                 }
             if (gone != null) foreach (string k in gone) plumes.Remove(k);
+            foreach (Plume pl in held) EmitPlume(pl, pl.lastIn, pl.lastBt, 0f);   // as in a frame without a physics step
         }
 
         // ---------- motion ----------
@@ -2410,9 +2441,9 @@ namespace PlumeFX
             Color amb = new Color(0.62f, 0.68f, 0.78f) * (Mathf.Lerp(0.04f, 0.7f, day) * Cfg.brightness);
             Color bounce = new Color(0.95f, 0.92f, 0.8f) * (0.18f * Mathf.Clamp01(el) * day * Cfg.brightness);   // sunlit ground brightens the underside
 
-            for (int g = 0; g < 4; g++) { bufG[g] = new Vector4(0, 0, 0, 0); bufG2[g] = new Vector4(0, 0, 0, 1); }
+            for (int g = 0; g < MaxGlows; g++) { bufG[g] = new Vector4(0, 0, 0, 0); bufG2[g] = new Vector4(0, 0, 0, 1); }
             int gi = 0;
-            for (int g = 0; g < glows.Count && gi < 4; g++)
+            for (int g = 0; g < glows.Count && gi < MaxGlows; g++)
             {
                 if ((glows[g].pos - c).magnitude > v.radiusMax + (glows[g].posB - glows[g].pos).magnitude + glows[g].radius * 20f) continue;
                 Vector3 a = glows[g].pos - c, b2 = glows[g].posB - c;

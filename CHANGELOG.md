@@ -34,6 +34,17 @@
   to show them. The firelight flickers with the boiling exhaust (new setting `flicker`) and reaches further into the
   smoke; the exhaust is no longer lit flat white by its own flame. The crevices between the small lumps are a little
   darker (new setting `crevice`), so the cauliflower surface of the ground cloud stands out.
+- Fix: a short gap in an engine's thrust (a frame or two, e.g. while the launch clamps let go, with mods that handle
+  the engines such as PersistentThrust) ended the plume, and the next frame started a new one with a new column and
+  ground cloud on top of the old ones: a huge cloud around the rocket right after liftoff. Plumes are now held through
+  gaps of up to 0.25 s.
+- The jet and the flame start a little inside the nozzle: there was a visible gap below the nozzle (the flame faded in
+  over 2.5 % of its length, over a metre for big boosters). The jet is wider, denser and lumpier at the nozzle.
+- Firelight: up to eight light sources per smoke volume (with four boosters the light at the jet's impact on the ground
+  was the fifth and fell away, so the launch cloud was not lit by the jet), inverse-square falloff with the smoke's
+  shadow (the faces towards the flame glow, the far side much less), stronger and warmer at the impact.
+- The glowing smoke around the flame fades out gradually beyond the flame tip instead of ending at an edge; the ground
+  cloud has a third, finer octave of billows.
 
 ## 1.0.0 (2026-10-05)
 
