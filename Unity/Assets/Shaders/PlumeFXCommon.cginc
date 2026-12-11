@@ -559,7 +559,9 @@ Texture3D<float> _GridC;   // coarse occupancy (blocks of 8x8x8 cells): largest 
 Texture3D<float4> _JetA, _JetB;
 float3 _JetO, _JetUi, _JetVi, _JetWi;
 SamplerState pfx_linear_clamp_sampler;
-float3 _BoxInv;    // 1 / box size (m)
+float3 _BoxInv;    // box -> grid coordinates: 1 / box size (m) x the part of the grids the bake used
+float3 _GridMaxUV; // grid coordinates of the centre of the last used cell: reads stop there (as the clamp at the edge of a
+                   // grid of the used size; the rest of a larger grid holds old data)
 #define MAXGLOW 8
 float4 _Glow[MAXGLOW];   // firelight of the flames and of the jet's impact on the ground: xyz start, w strength
 float4 _GlowB[MAXGLOW];  // xyz end, w radius
@@ -587,7 +589,8 @@ float glowAt(float3 p, out float3 toG)
 float3 _CoarseN;   // blocks of the coarse grid
 float3 _BlockSize; // size of a block (m, box space)
 
-float4 gridA(float3 p) { return _GridA.SampleLevel(pfx_linear_clamp_sampler, (p - _BoxMin) * _BoxInv, 0); }
+float3 gridUV(float3 p) { return min((p - _BoxMin) * _BoxInv, _GridMaxUV); }
+float4 gridA(float3 p) { return _GridA.SampleLevel(pfx_linear_clamp_sampler, gridUV(p), 0); }
 
 // coarse part of the density at p (box space), for baking: everything of densityN except the fine erosion noise
 void coarseAt(float3 p, out float4 A, out float4 B)
@@ -690,7 +693,7 @@ float densityGrid(float3 p, float foot, out float nOut, out float sOut, out floa
 {
     nOut = 0.5;
     jOut = 0.0;
-    float3 uvw = (p - _BoxMin) * _BoxInv;
+    float3 uvw = gridUV(p);
     float4 A = _GridA.SampleLevel(pfx_linear_clamp_sampler, uvw, 0);
     sOut = A.y > 0.0 ? A.x : -1.0;   // shape value: close to the smoke above about -0.2 (step control)
     if (A.x <= 0.0 || A.y <= 0.0) return 0.0;

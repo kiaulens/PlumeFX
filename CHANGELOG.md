@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Less CPU time with many smoke sections (long trails, burning boosters dropped near the camera): old sections are
+  rebuilt when their change would show on the screen (a third of a pixel, a few % of density) instead of every 2-16
+  frames, and drawn drifting on with the wind in between; sections near the camera no longer every frame (only the
+  youngest and the one behind the plume's head); grids are reused instead of reallocated (a growing head section got
+  new 3D textures almost every frame); the draw computes the boxes from the body instead of asking each section's
+  transform. Measured in KSP (2560x1440, RTX 5090) with the x5 booster dropping four burning boosters, up to 400
+  sections: PlumeFX's main-thread time per frame 0.7 instead of 2.4 ms while they burn and 0.25 instead of 1.1 ms after,
+  118 -> 170 and 157 -> 186 fps. The look is unchanged (stills, frame-to-frame change of the trail as smooth as before).
+
 - Quality levels: a slider in the game's settings menu (Esc -> Settings -> PlumeFX; with Harmony 2, optional) with four
   levels from "Potato PC" to "NASA PC", each with what it costs, in seven languages. It applies at once and is kept per
   PC in `PluginData/PlumeFX.cfg` (or `quality` in Settings.cfg). Measured at 2560x1440 on an RTX 5090: about 4-5 %,

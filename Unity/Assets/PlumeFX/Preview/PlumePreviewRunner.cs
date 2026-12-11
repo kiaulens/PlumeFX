@@ -114,6 +114,7 @@ namespace PlumeFX
             bool cloudLog = Environment.GetEnvironmentVariable("PFX_CLOUDLOG") == "1";
             float nextCloudLog = 0f;
             int lastVolCount = 0, lastPtCount = 0;
+            float nextProf = 5f;
             System.Diagnostics.Stopwatch swGpu = new System.Diagnostics.Stopwatch();
             double gpuAcc = 0; int gpuN = 0; float nextGpuLog = 0f;
             float gpuWin = 5f;   // environment variable PFX_GPUWIN: measuring window in s
@@ -192,6 +193,26 @@ namespace PlumeFX
                 if (nPtsNow > lastPtCount && Environment.GetEnvironmentVariable("PFX_PTLOG") == "1") Debug.Log("PLUMEFX_PT t=" + t.ToString("F3") + " frame=" + frame + " n=" + nPtsNow);
                 lastPtCount = nPtsNow;
                 if (sys.volumes.Count != lastVolCount) { Debug.Log("PLUMEFX_VOLS t=" + t.ToString("F2") + " n=" + sys.volumes.Count); lastVolCount = sys.volumes.Count; }
+                // PFX_RENDERALL=<view>: render that view every frame as the game does (rebuilds, baking, recording the
+                // command buffer) and log the main-thread cost per frame every 5 s (PLUMEFX_PROF) - CPU profiling
+                string allView = Environment.GetEnvironmentVariable("PFX_RENDERALL");
+                if (!string.IsNullOrEmpty(allView))
+                {
+                    View av = views.Find(delegate (View x) { return x.name == allView; });
+                    if (av != null)
+                    {
+                        scene.PlaceCamera(av.cam.transform, av.name);
+                        sys.Render(bt, av.cam.transform.position, sunW, t);
+                        av.cam.targetTexture = rtx; av.cam.Render(); av.cam.targetTexture = null;
+                    }
+                }
+                // (also while a video renders its view every frame)
+                if (t >= nextProf && (!string.IsNullOrEmpty(allView) || !string.IsNullOrEmpty(videoView)))
+                {
+                    nextProf = t + 5f;
+                    string st = sys.DebugState(); int bar = st.IndexOf(" | ");
+                    Debug.Log("PLUMEFX_PROF t=" + t.ToString("F0") + " " + (bar > 0 ? st.Substring(0, bar) : st) + " | " + sys.ProfileState());
+                }
                 bool shot = nextShot < shotTimes.Length && t + dt * 0.5f >= shotTimes[nextShot];
                 if (shot && Environment.GetEnvironmentVariable("PFX_SECLOG") == "1")
                     foreach (Volume vv in sys.volumes)

@@ -114,9 +114,11 @@ PlumeFX is a ray marcher, so it costs GPU time, mostly while a large ground clou
 2560x1440 with the stock Learstar A1 (four Kickbacks) on an RTX 5090, against the same flight without PlumeFX: liftoff
 with the cloud filling the view 126 against 136 fps (-8 %, about 0.6 ms per frame), the climb 134 against 145 fps,
 the wide view of the launch 120 against 127 fps, the ascent with a long trail 161 against 177 fps and 10 km about 174
-against 187 fps. The main thread spends at most about 0.5 ms per frame on the smoke (40 trail sections). Baking the
-grids is limited per frame, old and distant trail sections are recomputed only rarely, and smoke behind the planet's
-horizon is not drawn. If your frame rate drops, choose a lower quality level (see Settings).
+against 187 fps. The main thread spends about 0.2-0.3 ms per frame on the smoke of one launch, and with very many trail
+sections (the x5 booster dropping four boosters while they burn: up to 400) 0.7 ms while they burn and 0.25 ms after.
+Trail sections are recomputed only when their change would show on the screen (and drawn drifting with the wind in
+between), the baking is limited per frame, and smoke behind the planet's horizon is not drawn. If your frame rate
+drops, choose a lower quality level (see Settings).
 
 ## Building
 

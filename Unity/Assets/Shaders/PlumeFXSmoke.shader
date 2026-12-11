@@ -345,7 +345,7 @@ Shader "PlumeFX/Smoke"
                     if (ss > 0.0)
                     {
                         nLit += 1.0;
-                        float4 lg = abs(_PFXDebug - 9.0) < 0.5 ? float4(0.7, 0.2, 0.8, 0.0) : _GridL.SampleLevel(pfx_linear_clamp_sampler, (p - _BoxMin) * _BoxInv, 0);
+                        float4 lg = abs(_PFXDebug - 9.0) < 0.5 ? float4(0.7, 0.2, 0.8, 0.0) : _GridL.SampleLevel(pfx_linear_clamp_sampler, gridUV(p), 0);
                         float powder = 1.0 - exp(-ss * 2.0 * _ShadowLen);
                         float3 sun = _SunColor * (lg.x * phase * lerp(0.7, 1.0, powder) + lg.y);
                         float odSide = abs(_PFXDebug - 9.0) < 0.5 ? 0.2 : 2.0 * densLightGrid(p + sideDir * (_ShadowLen * 2.5));

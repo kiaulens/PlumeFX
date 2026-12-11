@@ -149,6 +149,9 @@ namespace PlumeFX
         public float fadeIn = 0.05f;  // s fade-in
         public float lumpW = 1f;      // billows (cauliflower): 1 = full, small = smooth shape (jet right at the nozzle)
         public float jetW;            // share of the fine jet pattern streaming away from the nozzle
+        public Vector3 updPos;        // position, radius, density and blends at the last rebuild of its volume (how fast old
+        public float updRad = -1f;    // smoke changes)
+        public float updDens, updYw, updEb, updLw;
 
         public Pt Clone()
         {
@@ -230,7 +233,10 @@ namespace PlumeFX
         public Vector4 rect;              // on the screen this frame (uv from the bottom left)
         public RenderTexture gA, gB, gL;  // voxel grids (renderer v2): coarse density, noise shares, light
         public RenderTexture gC;          // coarse occupancy (blocks of 8x8x8 cells) for jumping over empty air
-        public int nx, ny, nz;            // cells of the grids
+        public int nx, ny, nz;            // cells of the grids (used by the last bake)
+        public int ax, ay, az;            // cells allocated: at least the used ones (room to grow - a growing section reallocated
+                                          // its grids every frame, ~0.3 ms; or a larger grid from the pool)
+        public int hx, hy, hz;            // a new head section: allocate at least what the last one grew to
         public RenderTexture gJA, gJB;    // jet grid: the narrow jet at the nozzle finely, in a box along the jet axis (A, B)
         public int jx, jy, jz;
         public Vector3 noiseSeed;
@@ -253,10 +259,21 @@ namespace PlumeFX
         public int lastUpd = int.MinValue / 2;
         public float accUT, accDt;        // time accumulated since the last simulation
         public Vector3 boxC, boxS;        // local
+        public Vector3 drawC;             // centre as drawn this frame (boxC carried on with driftV)
         public float radiusMax;
         public bool drawable, nearCam;
         public float camDist = 1e9f;
         public float newestAge;
+        // how fast an old section changes (rebuilt when that shows on the screen, not every n frames)
+        public Vector3 updC;              // box centre, radius and noise scale at the last rebuild
+        public float updR, updNS;
+        public float moveRate = 1e9f;     // m per game second the billows moved and grew between the last two rebuilds
+        public float lookRate = 1e9f;     // and the change of their density and blends per game second
+        public Vector3 driftV;            // mean velocity of its billows at the last rebuild: drawn moving on until the next one
+        public float sinceUT, sinceDt;    // game and real time since the last rebuild
+        public float bakeDist;            // camera distance the grids were baked for
+        public Transform parentT;         // the transform the box hangs on (the body; the draw computes its matrices from it)
+        public bool mrOn;                 // shadow renderer enabled (set only when it changes)
     }
 
     internal class Plume
@@ -334,6 +351,7 @@ namespace PlumeFX
         public static readonly int _Boil = Shader.PropertyToID("_Boil");
         public static readonly int _BounceColor = Shader.PropertyToID("_BounceColor");
         public static readonly int _BoxInv = Shader.PropertyToID("_BoxInv");
+        public static readonly int _GridMaxUV = Shader.PropertyToID("_GridMaxUV");
         public static readonly int _BoxMax = Shader.PropertyToID("_BoxMax");
         public static readonly int _BoxMin = Shader.PropertyToID("_BoxMin");
         public static readonly int _BoxSize = Shader.PropertyToID("_BoxSize");
@@ -495,6 +513,15 @@ namespace PlumeFX
         const float MaxCellsJet = 300000f;
         const int MaxGlows = 8;                   // firelight sources per volume (shader MAXGLOW)        // jet grid (rebuilt with the volume, i.e. every frame while the engines burn)
         const long BakeCellsPerFrame = 2000000;   // optional rebuilds (old sections) per frame
+        public static float RebuildPix = 0.35f;    // old sections are rebuilt when they changed by this many screen pixels (past the
+                                                   // drift they are drawn moving on with) ...
+        public static float RebuildLook = 0.03f;   // ... or their density changed by this share (blends: by this much) ...
+        public static float RebuildLookNear = 0.01f;   // (near the camera)
+        float lookChange;                          // BuildVolume: largest change of a billow's density and blends since the last rebuild
+        public static float RebuildMaxAge = 1f;    // ... or after this many seconds (sun, fading)
+        public static float RebuildMaxAgeNear = 0.5f;
+        const float NearDist = 1500f;              // m: near the camera (rebuilt when due whatever the budget)
+        float pixK = 0.001f;                       // size of a screen pixel per metre of distance (last camera drawn)
 
         // the uniforms of a volume go to its material (ray march, shadow) and/or, for baking, to the compute shader - each
         // only where it is read (the element arrays only to the bake: the march reads the grids)
@@ -569,22 +596,76 @@ namespace PlumeFX
             return "grids " + s + "; " + (cells / 1000) + "k cells, " + (cells * 16 / (1024 * 1024)) + " MB";
         }
 
-        static void KillGrids(Volume v)
+        // The grids of dead or reallocated volumes wait in a pool for the next allocation that fits: creating and freeing
+        // the 3D textures cost ~0.3 ms of the main thread each time, and at speed a new head section comes every ~0.3 s.
+        // The bake fills the part of a grid it uses (and the reads never go further), so a larger one fits as well.
+        sealed class GridSet { public RenderTexture a, b, l, c; public int x, y, z; public bool jet; public float t; }
+        readonly List<GridSet> gridPool = new List<GridSet>();
+        const int PoolMax = 12;          // sets kept at most
+        const float PoolLife = 5f;       // s unused, then freed (the memory of a trail that ended)
+        int statPoolHit, statPoolNew;
+
+        void KillGrids(Volume v)
         {
-            Kill(v.gA); Kill(v.gB); Kill(v.gL); Kill(v.gC);
-            v.gA = v.gB = v.gL = v.gC = null;
+            KillMain(v);
             KillJet(v);
         }
 
-        static void KillJet(Volume v)
+        void KillMain(Volume v)
         {
-            Kill(v.gJA); Kill(v.gJB);
+            if (v.gA != null) GiveSet(new GridSet { a = v.gA, b = v.gB, l = v.gL, c = v.gC, x = v.ax, y = v.ay, z = v.az });
+            v.gA = v.gB = v.gL = v.gC = null;
+        }
+
+        void KillJet(Volume v)
+        {
+            if (v.gJA != null) GiveSet(new GridSet { a = v.gJA, b = v.gJB, x = v.jx, y = v.jy, z = v.jz, jet = true });
             v.gJA = v.gJB = null;
         }
+
+        void GiveSet(GridSet g)
+        {
+            g.t = Time.realtimeSinceStartup;
+            gridPool.Add(g);
+            while (gridPool.Count > PoolMax) { FreeSet(gridPool[0]); gridPool.RemoveAt(0); }
+        }
+
+        // the smallest pooled set with at least x0/y0/z0 and at most x1/y1/z1 cells (null: none)
+        GridSet TakeSet(bool jet, int x0, int y0, int z0, int x1, int y1, int z1)
+        {
+            int best = -1;
+            long bestV = long.MaxValue;
+            for (int i = 0; i < gridPool.Count; i++)
+            {
+                GridSet g = gridPool[i];
+                if (g.jet != jet || g.x < x0 || g.y < y0 || g.z < z0 || g.x > x1 || g.y > y1 || g.z > z1) continue;
+                if (Lost(g.a) || Lost(g.b) || (!jet && (Lost(g.l) || Lost(g.c)))) continue;
+                long n = (long)g.x * g.y * g.z;
+                if (n < bestV) { bestV = n; best = i; }
+            }
+            if (best < 0) { statPoolNew++; return null; }
+            GridSet r = gridPool[best];
+            gridPool.RemoveAt(best);
+            statPoolHit++;
+            return r;
+        }
+
+        void ExpirePool()
+        {
+            float now = Time.realtimeSinceStartup;
+            for (int i = gridPool.Count - 1; i >= 0; i--)
+                if (now - gridPool[i].t > PoolLife || now < gridPool[i].t) { FreeSet(gridPool[i]); gridPool.RemoveAt(i); }
+        }
+
+        static void FreeSet(GridSet g) { Kill(g.a); Kill(g.b); Kill(g.l); Kill(g.c); }
 
         public bool skipBake;             // viewer measurement: keep the grids of the last bake
         public static int skipKernels;    // viewer measurement: 1 Bake, 2 Light, 4 Coarse, 8 BakeJet are not dispatched
         public static bool DumpHost;      // debugging (preview): log the elements of the next host volume built
+        int statRealloc;                  // (log: summed since the last State line) grids allocated (and the time it took);
+        long pRealloc;
+        readonly int[] statForced = new int[5];   // volumes rebuilt because they must be: open head, jet, near the camera,
+                                                  // active ground cloud, young
 
         void Bake(Volume v, float rRef, float rMin)
         {
@@ -600,24 +681,56 @@ namespace PlumeFX
             // which baked its first frame far too coarsely (one blurred frame at every new section)
             float camDist = Mathf.Max(0f, (v.boxC - camNowL).magnitude - v.radiusMax);
             cell = Mathf.Max(cell, Mathf.Pow(Mathf.Max(S.x * S.y * S.z, 1f) / maxCells, 1f / 3f), Mathf.Min(camDist * 0.0015f, Mathf.Min(rRef * 0.4f, rMin * 0.6f)));
+            v.bakeDist = camDist;
             int x = Cells(S.x, cell), y = Cells(S.y, cell), z = Cells(S.z, cell);
-            // reallocate when the grid must grow or became much too large (keeps the size while the box changes a little)
-            bool re = v.gA == null || x > v.nx || y > v.ny || z > v.nz || x < v.nx * 0.6f || y < v.ny * 0.6f || z < v.nz * 0.6f;
+            // keep the number of cells while the box changes a little (the cells then stay as fine as they were - the look
+            // the smoke was tuned with)
+            if (v.gA != null && x <= v.nx && y <= v.ny && z <= v.nz && x >= v.nx * 0.6f && y >= v.ny * 0.6f && z >= v.nz * 0.6f)
+            { x = v.nx; y = v.ny; z = v.nz; }
+            // The grids are allocated at least as large as used and the bake fills the part it needs (the box maps onto that
+            // part). Sections that still grow (the open head, the ground cloud while it is fed) get room to grow and never
+            // shrink; a new head section starts as large as the last one grew. The others shrink when they use less than half.
+            bool grow = v.open || (v.cloud != null && v.cloud.feeding);
+            bool re = v.gA == null || x > v.ax || y > v.ay || z > v.az || (!grow && (2 * x < v.ax || 2 * y < v.ay || 2 * z < v.az));
             if (re)
             {
-                KillGrids(v);
-                v.nx = x; v.ny = y; v.nz = z;
-                v.gA = Grid(x, y, z, "PlumeFX grid A", RenderTextureFormat.ARGBHalf);
-                v.gB = Grid(x, y, z, "PlumeFX grid B", RenderTextureFormat.ARGB32);
-                v.gL = Grid(x, y, z, "PlumeFX grid L", RenderTextureFormat.ARGB32);
-                v.gC = Grid((x + 7) / 8, (y + 7) / 8, (z + 7) / 8, "PlumeFX grid C", RenderTextureFormat.RHalf);
-                v.gC.filterMode = FilterMode.Point;
+                long tr0 = Now();
+                statRealloc++;
+                KillMain(v);
+                float room = grow ? 1.25f : 1f;
+                int tx = Mathf.CeilToInt(x * room), ty = Mathf.CeilToInt(y * room), tz = Mathf.CeilToInt(z * room);
+                if (grow) { tx = Mathf.Max(tx, v.hx); ty = Mathf.Max(ty, v.hy); tz = Mathf.Max(tz, v.hz); }
+                // from the pool: at least the cells (a growing one: with its room), at most what would not be shrunk again
+                // (a growing one: half more than wanted)
+                GridSet g = grow ? TakeSet(false, tx, ty, tz, tx + tx / 2, ty + ty / 2, tz + tz / 2)
+                                 : TakeSet(false, x, y, z, 2 * x, 2 * y, 2 * z);
+                if (g != null) { v.gA = g.a; v.gB = g.b; v.gL = g.l; v.gC = g.c; v.ax = g.x; v.ay = g.y; v.az = g.z; }
+                else
+                {
+                    v.ax = tx; v.ay = ty; v.az = tz;
+                    v.gA = Grid(v.ax, v.ay, v.az, "PlumeFX grid A", RenderTextureFormat.ARGBHalf);
+                    v.gB = Grid(v.ax, v.ay, v.az, "PlumeFX grid B", RenderTextureFormat.ARGB32);
+                    v.gL = Grid(v.ax, v.ay, v.az, "PlumeFX grid L", RenderTextureFormat.ARGB32);
+                    v.gC = Grid((v.ax + 7) / 8, (v.ay + 7) / 8, (v.az + 7) / 8, "PlumeFX grid C", RenderTextureFormat.RHalf);
+                    v.gC.filterMode = FilterMode.Point;
+                }
                 v.mat.SetTexture(Pid._GridA, v.gA);
                 v.mat.SetTexture(Pid._GridB, v.gB);
                 v.mat.SetTexture(Pid._GridL, v.gL);
                 v.mat.SetTexture(Pid._GridC, v.gC);
+                pRealloc += Now() - tr0;
             }
+            v.nx = x; v.ny = y; v.nz = z;
             int lx = v.nx, ly = v.ny, lz = v.nz;
+            // box -> grid coordinates: the used part of the allocation (the bake, the light kernel and the ray march read it)
+            Vector4 boxInv = new Vector4((float)x / v.ax / Mathf.Max(S.x, 1e-3f), (float)y / v.ay / Mathf.Max(S.y, 1e-3f), (float)z / v.az / Mathf.Max(S.z, 1e-3f), 0f);
+            voxelCS.SetVector(Pid._BoxInv, boxInv);
+            v.mat.SetVector(Pid._BoxInv, boxInv);
+            // reads stop at the centre of the last used cell: exactly what the clamp at the edge of a grid of the used size gave
+            // (beyond the box the edge value continues - the shadow rays of the sections were tuned with that)
+            Vector4 maxUV = new Vector4((x - 0.5f) / v.ax, (y - 0.5f) / v.ay, (z - 0.5f) / v.az, 0f);
+            voxelCS.SetVector(Pid._GridMaxUV, maxUV);
+            v.mat.SetVector(Pid._GridMaxUV, maxUV);
             v.mat.SetFloat(Pid._GridCell, Mathf.Min(S.x / v.nx, Mathf.Min(S.y / v.ny, S.z / v.nz)));
             voxelCS.SetFloat(Pid._PFXTime, lastRenderTime > 0f ? lastRenderTime : 0f);
             voxelCS.SetVector(Pid._GridN, new Vector4(v.nx, v.ny, v.nz, 0f));
@@ -658,12 +771,23 @@ namespace PlumeFX
             bool re = v.gJA == null || x > v.jx || z > v.jz || x < v.jx * 0.6f || z < v.jz * 0.6f;
             if (re)
             {
+                long tr0 = Now();
+                statRealloc++;
                 KillJet(v);
-                v.jx = x; v.jy = x; v.jz = z;
-                v.gJA = Grid(x, x, z, "PlumeFX jet grid A", RenderTextureFormat.ARGBHalf);
-                v.gJB = Grid(x, x, z, "PlumeFX jet grid B", RenderTextureFormat.ARGB32);
+                // (the jet grid fills its whole allocation: any size the hysteresis above would keep fits)
+                int xm = Mathf.FloorToInt(x / 0.6f), zm = Mathf.FloorToInt(z / 0.6f);
+                GridSet g = TakeSet(true, x, x, z, xm, xm, zm);
+                if (g != null && g.x == g.y) { v.gJA = g.a; v.gJB = g.b; v.jx = g.x; v.jy = g.y; v.jz = g.z; }
+                else
+                {
+                    if (g != null) GiveSet(g);
+                    v.jx = x; v.jy = x; v.jz = z;
+                    v.gJA = Grid(x, x, z, "PlumeFX jet grid A", RenderTextureFormat.ARGBHalf);
+                    v.gJB = Grid(x, x, z, "PlumeFX jet grid B", RenderTextureFormat.ARGB32);
+                }
                 v.mat.SetTexture(Pid._JetA, v.gJA);
                 v.mat.SetTexture(Pid._JetB, v.gJB);
+                pRealloc += Now() - tr0;
             }
             // the cells cover a little more than the region (one cell around it: trilinear filtering at its edge)
             float cx = ext / (v.jx - 2f), cz = len / (v.jz - 2f);
@@ -843,6 +967,38 @@ namespace PlumeFX
             return true;
         }
 
+        // ScreenRect for a box on the body: VPB = view-projection x the body's local->world; the box from its centre and size
+        static bool ScreenRectL(Volume v, Matrix4x4 VPB, out Vector4 r)
+        {
+            r = new Vector4(0f, 0f, 1f, 1f);
+            Vector3 c = v.drawC, h = v.boxS * 0.5f;
+            Vector4 cc = VPB * new Vector4(c.x, c.y, c.z, 1f);
+            Vector4 ex = VPB.GetColumn(0) * h.x, ey = VPB.GetColumn(1) * h.y, ez = VPB.GetColumn(2) * h.z;
+            float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
+            for (int i = 0; i < 8; i++)
+            {
+                Vector4 q = cc + ((i & 1) != 0 ? ex : -ex) + ((i & 2) != 0 ? ey : -ey) + ((i & 4) != 0 ? ez : -ez);
+                if (q.w < 0.05f) return true;
+                float ix = q.x / q.w, iy = q.y / q.w;
+                x0 = Mathf.Min(x0, ix); x1 = Mathf.Max(x1, ix); y0 = Mathf.Min(y0, iy); y1 = Mathf.Max(y1, iy);
+            }
+            if (x1 < -1f || x0 > 1f || y1 < -1f || y0 > 1f) return false;
+            r = new Vector4(x0 * 0.5f + 0.5f, y0 * 0.5f + 0.5f, x1 * 0.5f + 0.5f, y1 * 0.5f + 0.5f);
+            return true;
+        }
+
+        // world -> box space of a box on the body (as its transform's worldToLocalMatrix): (Bi x p - centre) / size
+        static Matrix4x4 BoxW2O(Volume v, Matrix4x4 Bi)
+        {
+            Vector3 c = v.drawC, s = v.boxS;
+            float ix = 1f / s.x, iy = 1f / s.y, iz = 1f / s.z;
+            Matrix4x4 m = Bi;
+            m.m00 *= ix; m.m01 *= ix; m.m02 *= ix; m.m03 = (Bi.m03 - c.x) * ix;
+            m.m10 *= iy; m.m11 *= iy; m.m12 *= iy; m.m13 = (Bi.m13 - c.y) * iy;
+            m.m20 *= iz; m.m21 *= iz; m.m22 *= iz; m.m23 = (Bi.m23 - c.z) * iz;
+            return m;
+        }
+
         void OnPreCull(Camera cam)
         {
             CamState cs;
@@ -862,11 +1018,19 @@ namespace PlumeFX
             Matrix4x4 VP = P * cam.worldToCameraMatrix;
             drawList.Clear();
             Vector3 cp = ct.position;
+            // the boxes hang on the body with their local centre and size (SetBox): their matrices follow from the body's,
+            // without asking each volume's transform (native calls: with hundreds of trail sections they added up)
+            Matrix4x4 B = bodyT != null ? bodyT.localToWorldMatrix : Matrix4x4.identity;
+            Matrix4x4 Bi = bodyT != null ? bodyT.worldToLocalMatrix : Matrix4x4.identity;
+            Matrix4x4 VPB = VP * B;
+            Vector3 cpL = Bi.MultiplyPoint3x4(cp);
             foreach (Volume v in volumes)
             {
                 if (v.dead || !v.visible || v.go == null) continue;
-                if (!ScreenRect(v, VP, out v.rect)) continue;
-                v.sortD = (v.go.transform.position - cp).sqrMagnitude;
+                bool onBody = ReferenceEquals(v.parentT, bodyT);
+                v.drawC = v.boxC + v.driftV * v.sinceUT;   // carried on with its drift since the last rebuild
+                if (!(onBody ? ScreenRectL(v, VPB, out v.rect) : ScreenRect(v, VP, out v.rect))) continue;
+                v.sortD = onBody ? (v.drawC - cpL).sqrMagnitude : (v.go.transform.position - cp).sqrMagnitude;
                 drawList.Add(v);
             }
             if (drawList.Count == 0) { cs.valid = false; return; }
@@ -917,6 +1081,7 @@ namespace PlumeFX
             cb.SetGlobalVector(idCamFwd, ct.forward);
             cb.SetGlobalVector(idProj, new Vector4(1f / P.m00, 1f / P.m11, P.m02, P.m12));
             cb.SetGlobalFloat(idPix, 2f / (Mathf.Abs(P.m11) * h));   // size of a small pixel per metre of distance
+            pixK = 2f / (Mathf.Abs(P.m11) * Mathf.Max(cam.pixelHeight, 1));   // (a screen pixel: steps must not show there)
             cb.SetGlobalVector(idLowTS, new Vector4(1f / w, 1f / h, w, h));
             cb.SetGlobalVector(idTemporal, new Vector4(TemporalStep * Quality.temporalScale, (float)((cs.n * 0.6180339887) % 1.0), temporal ? 1f + cs.n % 64 : 0f, TemporalAirStep));
             float px = 2f / w, py = 2f / h;   // the rectangle two small pixels larger (filtering, rounding)
@@ -924,7 +1089,7 @@ namespace PlumeFX
             {
                 Vector4 r = v.rect;
                 r = new Vector4(Mathf.Clamp01(r.x - px), Mathf.Clamp01(r.y - py), Mathf.Clamp01(r.z + px), Mathf.Clamp01(r.w + py));
-                cb.SetGlobalMatrix(idW2O, v.go.transform.worldToLocalMatrix);
+                cb.SetGlobalMatrix(idW2O, ReferenceEquals(v.parentT, bodyT) ? BoxW2O(v, Bi) : v.go.transform.worldToLocalMatrix);
                 cb.SetGlobalVector(idRect, r);
                 cb.DrawProcedural(Matrix4x4.identity, v.mat, 0, MeshTopology.Triangles, 6);                  // lean: rays far from jet and flames
                 if (v.heavy) cb.DrawProcedural(Matrix4x4.identity, v.mat, 2, MeshTopology.Triangles, 6);     // the others, with jet and flames
@@ -971,7 +1136,7 @@ namespace PlumeFX
                 m.SetTexture("_GridA", gA); m.SetTexture("_GridB", gB); m.SetTexture("_GridL", gL); m.SetTexture("_GridC", gC);
                 m.SetFloat("_Count", 0f); m.SetFloat("_FlameN", 0f); m.SetFloat("_FineR", 0f);
                 m.SetVector("_BoxMin", new Vector4(-0.5f, -0.5f, -0.5f, 0f)); m.SetVector("_BoxMax", new Vector4(0.5f, 0.5f, 0.5f, 0f));
-                m.SetVector("_BoxSize", Vector4.one); m.SetVector("_BoxInv", Vector4.one);
+                m.SetVector("_BoxSize", Vector4.one); m.SetVector("_BoxInv", Vector4.one); m.SetVector("_GridMaxUV", Vector4.one);
                 m.SetVector("_CoarseN", new Vector4(1f, 1f, 1f, 0f)); m.SetVector("_BlockSize", Vector4.one);
                 if (voxelCS != null && kBake >= 0)
                 {
@@ -1058,6 +1223,8 @@ namespace PlumeFX
             foreach (Volume v in volumes) { Kill(v.go); Kill(v.mat); KillGrids(v); }
             volumes.Clear();
             plumes.Clear();
+            foreach (GridSet g in gridPool) FreeSet(g);
+            gridPool.Clear();
         }
 
         public void Dispose()
@@ -1196,6 +1363,7 @@ namespace PlumeFX
             v.go = new GameObject("PlumeFX_Smoke");
             v.go.layer = 0;
             if (bodyT != null) v.go.transform.SetParent(bodyT, false);
+            v.parentT = bodyT;
             v.go.AddComponent<MeshFilter>().sharedMesh = cube;
             v.mat = new Material(mat);
             v.mr = v.go.AddComponent<MeshRenderer>();
@@ -1250,6 +1418,7 @@ namespace PlumeFX
             vol.anchored = true;
             vol.anchorL = old != null ? old.anchorL : pl.anchorL;   // same pattern across the section boundary
             if (old != null && carry2 != null) { old.nextSec = vol; vol.prevSec = old; }
+            if (old != null) { vol.hx = old.ax; vol.hy = old.ay; vol.hz = old.az; }   // its grids: as large as the last head grew
             if (carry2 != null) { vol.pts.Add(carry2.Clone()); vol.fadeStart = true; }
             if (carry != null) vol.pts.Add(carry.Clone());
             vol.pts.Add(head);
@@ -1719,7 +1888,11 @@ namespace PlumeFX
         {
             int vis = 0, pts = 0;
             foreach (Volume v in volumes) { if (v.visible) vis++; pts += v.pts.Count; }
-            string s = "volumes=" + volumes.Count + " visible=" + vis + " points=" + pts + " rebuilt=" + statUpdated;
+            string s = "volumes=" + volumes.Count + " visible=" + vis + " points=" + pts + " rebuilt=" + statUpdated
+                + " forced=" + statForced[0] + "/" + statForced[1] + "/" + statForced[2] + "/" + statForced[3] + "/" + statForced[4]
+                + " grids=" + statRealloc + " (" + statPoolHit + " reused, " + (pRealloc * TickMs).ToString("F1") + " ms)";
+            for (int i = 0; i < statForced.Length; i++) statForced[i] = 0;
+            statRealloc = statPoolHit = statPoolNew = 0; pRealloc = 0;
             foreach (KeyValuePair<string, Plume> kv in plumes)
             {
                 GroundCloud g = kv.Value.groundVol != null ? kv.Value.groundVol.cloud : null;
@@ -1786,15 +1959,18 @@ namespace PlumeFX
         }
 
         // ---------- motion ----------
-        // Young, open and near-camera volumes every frame; old, distant ones collect the time and catch up when recomputed
-        // simulated, rebuilt and baked every frame: sections near the camera and young ones must stay in step with their
-        // neighbours (rebuilt only every second frame, the overlap of two sections showed a seam in the column).
-        // The others catch up on their time when rebuilt, within the bake budget.
+        // Simulated, rebuilt and baked every frame: the open head and the section right behind it, the jet, the ground cloud
+        // while it grows and the youngest sections near the camera (they change fast and must stay in step with their
+        // neighbours: rebuilt only every second frame, the overlap of two sections showed a seam in the column). The others
+        // collect the time and catch up when rebuilt (Render: when the change would show - near the camera that keeps
+        // neighbours within a fraction of a pixel; it used to be every frame for all sections younger than 8 s within 3 km,
+        // ~95 a frame with five burning boosters).
         static bool IsActive(Volume v)
         {
-            if (v.open || v.jet || v.nearCam) return true;
+            if (v.open || v.jet) return true;
             if (v.cloud != null && (v.cloud.feeding || v.cloud.age < 90f)) return true;
-            return v.newestAge < 8f && v.camDist < 3000f;
+            if (v.nextSec != null && v.nextSec.open) return true;   // right behind the head: shares its segment with it
+            return v.newestAge < 1f && v.camDist < 3000f;
         }
 
         public void Simulate(float dtUT, float dt, Vector3 windL)
@@ -1808,6 +1984,8 @@ namespace PlumeFX
                 if (v.dead) continue;
                 v.accUT += dtUT;
                 v.accDt += dt;
+                v.sinceUT += dtUT;
+                v.sinceDt += dt;
                 if (IsActive(v)) SimVolume(v);
             }
             RemoveDead();
@@ -2344,20 +2522,32 @@ namespace PlumeFX
             long cellsLeft = (long)(BakeCellsPerFrame * Quality.cellScale);   // renderer v2: every rebuild bakes the grids - the optional ones share this budget
             statUpdated = 0;
             if (n > 0) rrStart = ((rrStart % n) + n) % n;
+            ExpirePool();
             for (int k = 0; k < n; k++)
             {
                 Volume v = volumes[(rrStart + k) % n];
                 if (v.dead) continue;
                 v.camDist = Mathf.Max(0f, (v.boxC - camL).magnitude - v.radiusMax);
-                bool forced = forceAll || IsActive(v) || frame - v.lastUpd > 100000;
+                bool active = IsActive(v);
+                bool forced = forceAll || active || frame - v.lastUpd > 100000;
+                if (forced && !forceAll) statForced[v.open ? 0 : v.jet ? 1 : v.cloud != null ? 3 : 4]++;
                 bool upd = forced;
-                if (!upd && budget > 0 && cellsLeft > 0)
+                if (!upd)
                 {
-                    // old sections: rarer the farther away; the round robin and the cell budget keep the baking per frame
-                    // bounded however long the trail is
-                    float dist = Mathf.Max(0f, (v.boxC - camL).magnitude - v.radiusMax);
-                    int interval = (dist < 2000f || v.newestAge < 8f) ? 2 : dist < 10000f ? 4 : dist < 50000f ? 8 : 16;
-                    if (frame - v.lastUpd >= interval) { upd = true; budget--; }
+                    // The others: when the change since the last rebuild (at the rates measured between the last two) would
+                    // show - a fraction of a screen pixel at the section's distance, a few % of density -, when the camera
+                    // came much closer than the grids were baked for, and at the latest after a second (sun, fading). Between
+                    // rebuilds they are drawn drifting on with the wind. Near the camera that is often (every few frames, and
+                    // whatever the budget); there it used to be every frame - with burning boosters falling past the camera
+                    // ~70 sections a frame (~1.7 ms) -, further away every 2-16 frames, which at 140 fps filled the budget of
+                    // 40 rebuilds every frame. The round robin and the cell budget keep the baking bounded however long the
+                    // trail is.
+                    bool near = v.camDist < NearDist;
+                    float pix = Mathf.Max(v.camDist, 1f) * pixK;
+                    bool due = v.moveRate * v.sinceUT > RebuildPix * pix || v.lookRate * v.sinceUT > (near ? RebuildLookNear : RebuildLook)
+                        || v.sinceDt > (near ? RebuildMaxAgeNear : RebuildMaxAge) || v.camDist < 0.6f * v.bakeDist;
+                    if (due && near) { upd = true; statForced[2]++; }
+                    else if (due && budget > 0 && cellsLeft > 0 && frame - v.lastUpd >= 2) { upd = true; budget--; }
                 }
                 if (upd)
                 {
@@ -2369,12 +2559,39 @@ namespace PlumeFX
                     v.drawable = BuildVolume(v, sunL);
                     pBuild += Now() - tb;
                     pRebuilt++;
+                    // How fast it changes, over the time since the last rebuild (merged or new: measured again): how far each
+                    // billow moved past where the drawing had carried it (the drift is drawn on between rebuilds; with the
+                    // shear of the wind and the rise the billows move apart) and how much it grew; how far the noise pattern
+                    // zoomed at the ends (old smoke: it grows with the spreading); how much density and blends changed.
+                    float disp = 0f;
+                    Vector3 drifted = v.driftV * v.sinceUT, vSum = Vector3.zero;
+                    for (int i = 0; i < v.pts.Count; i++)
+                    {
+                        Pt p = v.pts[i];
+                        float rp = Radius(p, v.growth);
+                        if (p.updRad >= 0f) disp = Mathf.Max(disp, (p.pos - p.updPos - drifted).magnitude + Mathf.Abs(rp - p.updRad));
+                        p.updPos = p.pos; p.updRad = rp;
+                        vSum += p.vel;
+                    }
+                    // the drift the drawing carries an old section on with (only sections that are rebuilt rarely; it moves
+                    // with the mean velocity of its billows - the wind -, not with its box, which jumps when points die)
+                    v.driftV = (!active && !v.open && v.cloud == null && v.pts.Count > 0) ? Vector3.ClampMagnitude(vSum / v.pts.Count, 60f) : Vector3.zero;
+                    if (v.sinceUT > 0.005f && v.lastUpd > int.MinValue / 4)
+                    {
+                        float zoom = v.updNS > 0f ? Mathf.Abs(v.noiseScale / v.updNS - 1f) * v.radiusMax : 0f;
+                        v.moveRate = (disp + zoom) / v.sinceUT;
+                        v.lookRate = lookChange / v.sinceUT;
+                    }
+                    else if (v.lastUpd <= int.MinValue / 4) { v.moveRate = 1e9f; v.lookRate = 1e9f; }
+                    v.updC = v.boxC; v.updR = v.radiusMax; v.updNS = v.noiseScale;
+                    v.sinceUT = 0f; v.sinceDt = 0f;
                     v.lastUpd = frame;
                     statUpdated++;
                     if (!forced) cellsLeft -= (long)v.nx * v.ny * v.nz;   // only the optional rebuilds share the budget
                 }
                 v.visible = v.drawable && Visible(v, camL);
-                v.mr.enabled = v.visible && Quality.shadows;
+                bool mrOn = v.visible && Quality.shadows;
+                if (mrOn != v.mrOn) { v.mr.enabled = mrOn; v.mrOn = mrOn; }
                 v.camDist = Mathf.Max(0f, (v.boxC - camL).magnitude - v.radiusMax);
                 v.nearCam = v.camDist < 1500f;
             }
@@ -2441,7 +2658,7 @@ namespace PlumeFX
             v.boxS = Vector3.Max(mx - mn, new Vector3(0.01f, 0.01f, 0.01f));
             v.radiusMax = v.boxS.magnitude * 0.5f;
             Transform tr = v.go.transform;
-            if (bodyT != null && tr.parent != bodyT) tr.SetParent(bodyT, false);
+            if (bodyT != null && !ReferenceEquals(v.parentT, bodyT)) { tr.SetParent(bodyT, false); v.parentT = bodyT; }
             tr.localPosition = v.boxC;
             tr.localRotation = Quaternion.identity;
             tr.localScale = v.boxS;
@@ -2491,6 +2708,7 @@ namespace PlumeFX
             }
 
             eN = 0;
+            lookChange = 0f;
             float rSum = 0f, rMinV = 1e9f, densMax = 0f;
             int nStat = 0;
             bool virt = v.host && ow != null && ow.column == v && ow.jetActive && v.pts.Count > 0 && ow.nVirt > 0;
@@ -2502,6 +2720,12 @@ namespace PlumeFX
                 Pt p = v.pts[i];
                 bool link = i < nReal - 1 || virt;
                 ColumnElem(v, p, ow, virt, out r, out dens, out sq, out lw, out jw, out yw, out eb, out cs);
+                // how much the look of the billow changed since the last rebuild: the spreading smoke thins out (up to ~8 %
+                // per s in the first minute), the young pattern blends into the old one - a rare rebuild showed that as a step
+                if (p.updRad >= 0f)
+                    lookChange = Mathf.Max(lookChange, Mathf.Abs(dens - p.updDens) / Mathf.Max(Mathf.Max(dens, p.updDens), 1e-4f)
+                        + Mathf.Abs(yw - p.updYw) + Mathf.Abs(eb - p.updEb) + Mathf.Abs(lw - p.updLw));
+                p.updDens = dens; p.updYw = yw; p.updEb = eb; p.updLw = lw;
                 rSum += r; rMinV = Mathf.Min(rMinV, r); nStat++;
                 densMax = Mathf.Max(densMax, dens);
                 AddP(p.pos, r, dens, sq, lw, jw, yw, eb, link, -1, cs);
@@ -2816,7 +3040,7 @@ namespace PlumeFX
             b.SetVector(Pid._BoxMin, -v.boxS * 0.5f);
             b.SetVector(Pid._BoxMax, v.boxS * 0.5f);
             b.SetVector(Pid._BoxSize, v.go.transform.lossyScale);
-            b.SetVector(Pid._BoxInv, new Vector4(1f / Mathf.Max(v.boxS.x, 1e-3f), 1f / Mathf.Max(v.boxS.y, 1e-3f), 1f / Mathf.Max(v.boxS.z, 1e-3f), 0f));
+            // (_BoxInv: set by Bake - the grids map the box onto their used part)
             b.SetVector(Pid._Up, up);
             b.SetVector(Pid._SunDir, sunL);
             b.SetFloat(Pid._Extinction, v.type.opacity * v.type.strength * Cfg.thickness / Mathf.Max(extRef, 0.5f));
