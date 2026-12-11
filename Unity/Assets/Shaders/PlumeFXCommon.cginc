@@ -532,7 +532,7 @@ void flameAt(float3 p, out float3 em, out float sig)
         float c = 1.0 - rho / rf;
         // in thin air the expanded exhaust is smooth and glows evenly (the photos high up show a bright, smooth fan): the
         // boiling cells fade out with the expansion (there they looked like dirt)
-        float cellK = 1.0 - 0.28 * saturate(_FlScale.w);
+        float cellK = 1.0 - 0.45 * saturate(_FlScale.w * 0.5);
         float f = smoothstep(0.0, 0.4, c + (nn - 0.5) * 0.7 * cellK);   // full width from the nozzle exit on
         // run-in of a few cm (not a share of the length); fades out over the second half and beyond the nominal tip
         float along = smoothstep(0.0, 0.08 * R * rsqrt(L2), u) * (1.0 - smoothstep(0.25 + 0.25 * nn + 0.2 * wI, 1.2, u));

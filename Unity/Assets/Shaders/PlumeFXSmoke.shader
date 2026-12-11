@@ -329,8 +329,11 @@ Shader "PlumeFX/Smoke"
                 if (fineRay) st = clamp(fineDist(p) - _FineR, _FineStep, st);
                 if (sig > 1e-5)
                 {
-                    // small steps in dense smoke (at most ~50 % coverage per step): soft, calm surface
-                    st = clamp(K / sig, 0.03, st);
+                    // small steps in dense smoke (at most ~50 % coverage per step): soft, calm surface. In a flame the step
+                    // follows its full extinction, also where it is translucent (thin air): large steps through the
+                    // translucent fan sampled its pattern too sparsely - it looked grainy
+                    float sigStep = ss + sf / max(_FlOpacity, 0.05);
+                    st = clamp(K / sigStep, 0.03, st);
                     float a = 1.0 - exp(-sig * st);
                     zAcc += T * a * t;
                     wAcc += T * a;

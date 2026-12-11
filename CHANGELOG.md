@@ -76,6 +76,9 @@
   smooth along the whole fan, like the boosters' plumes in photos at 40-50 km.
 - Fix: at the boosters' burnout the flame ran up past the rocket for a moment. While the thrust came and went every
   other frame, the rocket's speed was measured twice too high, and the held flame was carried ahead at that speed.
+  Held frames now follow the rocket's actual flight path (along its axis they drifted sideways in a gravity turn).
+- The translucent exhaust high up no longer looks grainy: it is sampled as finely as an opaque one, and its pattern
+  gets smoother the more it expands.
 
 ## 1.0.0 (2026-10-05)
 

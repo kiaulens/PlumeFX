@@ -249,6 +249,7 @@ namespace PlumeFX
         public float fireFog;             // self-glow of the hot smoke at the nozzle
         public float flameI;              // 0..1: long, wide, blazing fire jet (on the ground)
         public float flameX;              // expansion of the exhaust in thin air (0 on the ground, up to 3): the flame cone opens
+        public Vector3 vRocketL;          // velocity of the nozzle (local, smoothed)
         public float jetH;                // jet length (handover to the column)
         public float vRocket;             // speed of the nozzle (smoothed): slow = much smoke per metre, thick column
         public Vector3 lastEmitL;
@@ -1358,8 +1359,13 @@ namespace PlumeFX
                 if (pl.hasLast && ut > pl.lastVelUT)
                 {
                     float span = (float)(ut - pl.lastVelUT);
-                    float vr = Mathf.Min((emitL - pl.lastEmitL).magnitude / span, 3000f);
+                    Vector3 vv = (emitL - pl.lastEmitL) / span;
+                    if (vv.magnitude > 3000f) vv *= 3000f / vv.magnitude;
+                    float vr = vv.magnitude;
                     pl.vRocket = pl.vValid ? Mathf.Lerp(pl.vRocket, vr, Mathf.Clamp01(span / 0.4f)) : vr;   // first measurement taken directly (ignition in flight)
+                    // the velocity itself (held frames follow the flight path - along the axis they drifted sideways in
+                    // a gravity turn, where the rocket points a little off its path)
+                    pl.vRocketL = pl.vValid ? Vector3.Lerp(pl.vRocketL, vv, Mathf.Clamp01(span / 0.15f)) : vv;
                     pl.vValid = true;
                 }
                 pl.lastEmitL = emitL;
@@ -1713,7 +1719,7 @@ namespace PlumeFX
         {
             PlumeInput a = pl.lastIn, h = new PlumeInput();
             Transform bt = pl.lastBt;
-            Vector3 mv = -pl.lastDirInL * (pl.vValid ? pl.vRocket * Mathf.Clamp((float)(NowUT() - pl.lastGameT), 0f, 0.6f) : 0f);
+            Vector3 mv = pl.vValid ? pl.vRocketL * Mathf.Clamp((float)(NowUT() - pl.lastGameT), 0f, 0.6f) : Vector3.zero;
             h.type = a.type; h.dir = bt.TransformDirection(pl.lastDirInL); h.thr = a.thr; h.dEff = a.dEff; h.dMax = a.dMax; h.spread = a.spread;
             h.tTot = a.tTot; h.rho = a.rho; h.hGround = a.hGround;
             h.emitW = bt.TransformPoint(pl.lastEmitInL + mv);
