@@ -50,6 +50,8 @@ Shader "PlumeFX/Smoke"
         float _Crevice;        // darkening of the crevices between the small lumps (0..1)
         float4 _PFXRect;       // screen rectangle of this volume (uv x0, y0, x1, y1): only these pixels are drawn
         float4 _PFXLowTS;      // small buffer: xy 1 / size, zw size
+        float4 _PFXQuality;    // quality level: x step factor of the heavy pass, y most steps per ray, z stop when the
+                               // transmittance falls below this (the frame waits for the longest rays: these bound them)
         float4 _PFXTemporal;   // x step factor of the lean pass in the smoke, y offset of this frame (golden-ratio sequence),
                                // z 1 + frame index 0..63 = temporal (samples offset per pixel and frame, averaged by the history; 0 = off),
                                // w step factor through air
@@ -232,7 +234,9 @@ Shader "PlumeFX/Smoke"
             // temporal (lean pass): larger steps, the samples offset per pixel and frame - the history averages them to the
             // fine result (stratified over the frames); the heavy pass (jet, flame) keeps the fine steps and no history
             bool tempo = !heavy && _PFXTemporal.z > 0.5;
-            float K = tempo ? _PFXTemporal.x : 1.0;
+            float K = tempo ? _PFXTemporal.x : max(_PFXQuality.x, 1.0);
+            float maxIt = _PFXQuality.y > 0.0 ? _PFXQuality.y : 320.0;
+            float tStop = max(_PFXQuality.z, 0.02);
             float len = tf - tn;
             float baseStep = max(len / _Steps, _GridCell * 0.6) * (tempo ? _PFXTemporal.w : 1.0);   // through empty air
             float nearStep = min(baseStep, _GridCell * 0.35 * K);  // close to and inside the smoke (surface, erosion)
@@ -267,6 +271,7 @@ Shader "PlumeFX/Smoke"
             }
             [loop] for (int k = 0; k < 320; k++)
             {
+                if ((float)k >= maxIt) break;
                 if (t >= tf) break;
                 nIt += 1.0;
                 float3 p = ro + rd * t;
@@ -326,7 +331,7 @@ Shader "PlumeFX/Smoke"
                 // steps, the entry search finds the surface
                 st = baseStep;
                 if (sg > 0.0) { st = min(nearStep * (1.0 + 0.12 * nIn), baseStep); nIn += 1.0; }
-                if (fineRay) st = clamp(fineDist(p) - _FineR, _FineStep, st);
+                if (fineRay) st = clamp(fineDist(p) - _FineR, _FineStep * K, st);
                 if (sig > 1e-5)
                 {
                     // small steps in dense smoke (at most ~50 % coverage per step): soft, calm surface. In a flame the step
@@ -374,7 +379,7 @@ Shader "PlumeFX/Smoke"
                     }
                     Le += T * a * (em / sig);
                     T *= 1.0 - a;
-                    if (T < 0.02) break;
+                    if (T < tStop) break;
                 }
                 tPrev = t;
                 t += st;
@@ -397,7 +402,7 @@ Shader "PlumeFX/Smoke"
                 float lt = 1.0 - exp(-lum * 2.0);
                 c = c * (lt / lum);
                 c = c / max(1.0, max(c.r, max(c.g, c.b)));
-                if (T < 0.02) alpha = 1.0;   // stopped in opaque smoke: fully covered (the last 2 % add nothing visible)
+                if (T < tStop) alpha = 1.0;   // stopped in opaque smoke: fully covered (the last few % add nothing visible)
                 c *= alpha;
             }
             // flame core softly limited (at most ~2): in the game with HDR/bloom it glows over without blinding

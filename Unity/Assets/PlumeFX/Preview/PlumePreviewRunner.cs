@@ -49,6 +49,8 @@ namespace PlumeFX
             PlumeSystem.TemporalStep = EnvFloat("PFX_TSTEP", PlumeSystem.TemporalStep);
             PlumeSystem.TemporalAirStep = EnvFloat("PFX_TAIR", PlumeSystem.TemporalAirStep);
             PlumeSystem.TemporalWeight = EnvFloat("PFX_TWEIGHT", PlumeSystem.TemporalWeight);
+            Cfg.quality = (int)EnvFloat("PFX_QUALITY", Cfg.quality);   // quality level 1-4 (3 = Settings.cfg as it is)
+            Quality.Apply();
             SmokeType.Init();
 
             // ---------- scene ----------

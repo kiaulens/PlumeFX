@@ -54,6 +54,7 @@ Environment variables for the scene:
 | `PFX_TEMPORAL=0`, `PFX_TSTEP`, `PFX_TAIR`, `PFX_TWEIGHT` | Temporal accumulation off; step factors in the smoke and through air, share of each new frame. Stills reset the history and average 12 frames. |
 | `PFX_LOBES=10,30`, `PFX_CLOUDLOG=1` | Log the ground cloud parcels at these times, or cloud statistics every second. |
 | `PFX_GPUWIN` | GPU timing window in s (log lines `PLUMEFX_GPU`). |
+| `PFX_QUALITY` | Quality level 1-4 (3 = Settings.cfg as it is). The viewer takes `-quality <n>`. |
 | `PFX_SPREAD` | Distance of the four boosters from the axis in m (default 1.95). |
 | `PFX_FPS` | Simulation and video frame rate (default 30; the game runs at 60-140). |
 | `PFX_FLICKER`, `PFX_GLOW` | Override the settings `flicker` and `glow`. |

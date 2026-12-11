@@ -48,10 +48,14 @@ if ($Shaders) {
 
 $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 $refs = 'mscorlib', 'System', 'System.Core', 'UnityEngine', 'UnityEngine.CoreModule', 'UnityEngine.PhysicsModule',
-        'UnityEngine.AssetBundleModule', 'UnityEngine.UI', 'UnityEngine.ParticleSystemModule', 'Assembly-CSharp' |
+        'UnityEngine.AssetBundleModule', 'UnityEngine.UI', 'UnityEngine.ParticleSystemModule', 'UnityEngine.TextRenderingModule', 'Assembly-CSharp' |
         ForEach-Object { '-r:' + (Join-Path $managed "$_.dll") }
+# Harmony (CKAN: Harmony2) for the entry in the game's settings menu; at runtime optional (Source/SettingsUI.cs)
+$harmony = Join-Path $KspPath 'GameData\000_Harmony\0Harmony.dll'
+if (-not (Test-Path $harmony)) { throw "Harmony not found ($harmony): install Harmony 2 into the KSP used for building." }
+$refs += '-r:' + $harmony
 $out = Join-Path $root 'GameData\PlumeFX\Plugins\PlumeFX.dll'
-$sources = (Join-Path $root 'Source\PlumeFX.cs'), (Join-Path $root 'Unity\Assets\PlumeFX\Core\PlumeCore.cs')
+$sources = (Join-Path $root 'Source\PlumeFX.cs'), (Join-Path $root 'Source\SettingsUI.cs'), (Join-Path $root 'Unity\Assets\PlumeFX\Core\PlumeCore.cs')
 & $csc -nologo -target:library -nostdlib -noconfig -codepage:65001 -optimize "-out:$out" $refs $sources
 if ($LASTEXITCODE -ne 0) { throw 'Build failed.' }
 Write-Host "Built $out"

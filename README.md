@@ -16,8 +16,10 @@ such as the Space Shuttle's.
 ## Installation
 
 1. Install [ModuleManager](https://github.com/sarbian/ModuleManager).
-2. Download `PlumeFX-x.y.z.zip` from the [releases](https://github.com/kiaulens/PlumeFX/releases).
-3. Copy the `GameData/PlumeFX` folder into the `GameData` folder of your KSP installation.
+2. Optional: [Harmony 2](https://github.com/KSPModdingLibs/HarmonyKSP) (CKAN: Harmony2) for the quality setting in the
+   game's settings menu. Without it PlumeFX works the same, and the quality level is set in a file (see Settings).
+3. Download `PlumeFX-x.y.z.zip` from the [releases](https://github.com/kiaulens/PlumeFX/releases).
+4. Copy the `GameData/PlumeFX` folder into the `GameData` folder of your KSP installation.
 
 ## Scope and compatibility
 
@@ -71,8 +73,23 @@ such as the Space Shuttle's.
 
 ## Settings
 
-All settings are in `GameData/PlumeFX/Settings.cfg` and are read when the game starts. Each one is commented. The
-ones you are most likely to change:
+**Quality level**: in the game's settings menu (Esc -> Settings -> PlumeFX, needs Harmony) a slider with four levels.
+It applies at once and is kept per PC in `GameData/PlumeFX/PluginData/PlumeFX.cfg` (`quality = 1..4`; without Harmony
+set it there or in `Settings.cfg`):
+
+| Level | | Measured cost* |
+|-------|---|----------------|
+| 1 Potato PC | a third of the resolution, coarser grids, fewer samples, no smoke shadows | about 4-5 % |
+| 2 Frugal | a third of the resolution, smaller grids, a little fewer samples | about 6-7 % |
+| 3 Default (recommended) | the values of `Settings.cfg` as they are | about 8-9 % |
+| 4 NASA PC | full resolution, finer grids, more samples | about 10-14 % |
+
+\* Fps lost in KSP at 2560x1440 on an RTX 5090 (stock Learstar A1: liftoff, climb, wide view of the launch) against
+the same flight without PlumeFX. On a slower graphics card the smoke costs a larger share; on a PC limited by the
+main thread (many mods, many planets) much less of it shows.
+
+All other settings are in `GameData/PlumeFX/Settings.cfg` and are read when the game starts. Each one is commented.
+The ones you are most likely to change:
 
 | Setting | Default | Meaning |
 |---------|---------|---------|
@@ -99,7 +116,7 @@ with the cloud filling the view 126 against 136 fps (-8 %, about 0.6 ms per fram
 the wide view of the launch 120 against 127 fps, the ascent with a long trail 161 against 177 fps and 10 km about 174
 against 187 fps. The main thread spends at most about 0.5 ms per frame on the smoke (40 trail sections). Baking the
 grids is limited per frame, old and distant trail sections are recomputed only rarely, and smoke behind the planet's
-horizon is not drawn. If your frame rate drops, lower `resolution` (e.g. 0.35) or `steps`, or turn off `shadows`.
+horizon is not drawn. If your frame rate drops, choose a lower quality level (see Settings).
 
 ## Building
 
@@ -111,8 +128,9 @@ horizon is not drawn. If your frame rate drops, lower `resolution` (e.g. 0.35) o
 ```
 
 The plugin is C# 5, compiled with the .NET Framework compiler that ships with Windows. It is built from
-`Source/PlumeFX.cs` (the KSP side: settings, engines, ground, wind, sun) and `Unity/Assets/PlumeFX/Core/PlumeCore.cs`
-(the smoke logic, shared with the preview). The shader bundle in `GameData/PlumeFX/Shaders` is committed, so you only
+`Source/PlumeFX.cs` (the KSP side: settings, engines, ground, wind, sun), `Source/SettingsUI.cs` (the entry in the
+game's settings menu; compiled against Harmony, `GameData/000_Harmony/0Harmony.dll` of the KSP you build with, but
+optional at runtime) and `Unity/Assets/PlumeFX/Core/PlumeCore.cs` (the smoke logic, shared with the preview). The shader bundle in `GameData/PlumeFX/Shaders` is committed, so you only
 need Unity **2019.4.18f1** (KSP's version) when you change the shader. Set `KSP_PATH` and `UNITY_EXE` instead of the
 parameters if you like. KSP locks the DLL while it is running, so close the game before deploying.
 

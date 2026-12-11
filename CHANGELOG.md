@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Quality levels: a slider in the game's settings menu (Esc -> Settings -> PlumeFX; with Harmony 2, optional) with four
+  levels from "Potato PC" to "NASA PC", each with what it costs, in seven languages. It applies at once and is kept per
+  PC in `PluginData/PlumeFX.cfg` (or `quality` in Settings.cfg). Measured at 2560x1440 on an RTX 5090: about 4-5 %,
+  6-7 %, 8-9 % (default) and 10-14 % fewer fps. The cheaper levels also bound the longest rays (steps per ray, stop in
+  dense smoke, coarser steps through jet and flame), which is where the time goes.
+
 - Ground cloud: every flame trench of the pad is used (up to four). The KSC pad at level 2 has trenches to the north,
   east and south; before, only two of them got smoke. Level 1 (no trenches) and level 3 (north and south) as before.
 - KSP's own ground effect (dust where the jet hits the ground, smoke from the flame trenches) is now switched off only

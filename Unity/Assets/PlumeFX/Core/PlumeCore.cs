@@ -57,10 +57,57 @@ namespace PlumeFX
         public static bool useDepth = true;
         public static float resolution = 0.5f;          // the smoke is computed at this fraction of the screen resolution (per axis) and upsampled by depth
         public static bool temporal = true;             // fewer samples per frame, averaged over the frames (reprojected history)
+        public static int quality = 3;                  // 1 potato .. 3 default (the values here) .. 4 NASA (see Quality)
         public static float srbStrength = 1f, keroloxStrength = 0f, methaloxStrength = 0f, hydrogenStrength = 0f;
         public static float windSpeed = 3f, windMin = 0.2f, windMax = 1.4f;
 
         public static void Log(string s) { if (debugLog) Debug.Log("[PlumeFX] " + s); }
+    }
+
+    // Quality levels (the game's settings menu / PluginData/PlumeFX.cfg): 1 lightest .. 4 finest. Level 3 uses the
+    // values of Settings.cfg as they are; the others scale them. The renderer reads the effective values from here.
+    internal static class Quality
+    {
+        public const int Min = 1, Max = 4, Default = 3;
+        public static float resolution = 0.5f, temporalScale = 1f, cellScale = 1f, jetCellScale = 1f;
+        public static float heavyStep = 1f, maxSteps = 320f, tStop = 0.02f;   // the march (_PFXQuality): bound the longest rays
+        public static int steps = 64, shadowSteps = 4, updateBudget = 40;
+        public static bool shadows = true;
+
+        // what each level costs at most (fps, %), measured in KSP at 2560x1440 (RTX 5090, Learstar A1: liftoff, climb, wide view
+        // against the same flight without PlumeFX): 1: 4.2-4.6 %, 2: 6.0-6.5 %, 3: 8.1-9.0 %, 4: 10.2-13.8 %
+        static readonly int[] cost = { 0, 5, 7, 10, 15 };
+        public static int CostPercent(int q) { return cost[Mathf.Clamp(q, Min, Max)]; }
+
+        public static void Apply()
+        {
+            int q = Mathf.Clamp(Cfg.quality, Min, Max);
+            float res = Cfg.resolution, stepK = 1f, cellK = 1f, jetK = 1f, budK = 1f, tK = 1f, hK = 1f, maxIt = 320f, ts = 0.02f;
+            int sh = Cfg.shadowSteps;
+            bool shad = Cfg.shadows;
+            switch (q)
+            {
+                case 1:   // potato: a third of the resolution, coarse grids, fewer samples, no smoke shadow on the ground
+                    res = Cfg.resolution * 0.66f; stepK = 0.6f; tK = 1.4f; cellK = 0.3f; jetK = 0.45f; budK = 0.5f; sh = Mathf.Max(1, sh - 2); shad = false;
+                    hK = 2f; maxIt = 96f; ts = 0.06f;
+                    break;
+                case 2:   // frugal: a third of the resolution, smaller grids, a little fewer samples
+                    res = Cfg.resolution * 0.66f; stepK = 0.75f; tK = 1.25f; cellK = 0.5f; jetK = 0.7f; budK = 0.6f; sh = Mathf.Max(2, sh - 1);
+                    hK = 1.7f; maxIt = 120f; ts = 0.05f;
+                    break;
+                case 4:   // NASA: full resolution, finer grids, more samples
+                    res = Cfg.resolution * 2f; stepK = 1.25f; tK = 0.85f; cellK = 1.6f; jetK = 1.4f; budK = 1.5f; sh = sh + 2;
+                    break;
+            }
+            resolution = Mathf.Clamp(res, 0.2f, 1f);
+            steps = Mathf.Max(16, Mathf.RoundToInt(Cfg.steps * stepK));
+            shadowSteps = Mathf.Clamp(sh, 1, 8);
+            temporalScale = tK; cellScale = cellK; jetCellScale = jetK;
+            heavyStep = hK; maxSteps = maxIt; tStop = ts;
+            Shader.SetGlobalVector("_PFXQuality", new Vector4(heavyStep, maxSteps, tStop, 0f));
+            updateBudget = Mathf.Max(4, Mathf.RoundToInt(Cfg.updateBudget * budK));
+            shadows = shad;
+        }
     }
 
     internal class SmokeType
@@ -468,7 +515,8 @@ namespace PlumeFX
         // uniforms that are the same for every volume: once per frame (globally for the materials)
         void SetFrameConstants()
         {
-            Shader.SetGlobalFloat("_Steps", Cfg.steps);
+            Shader.SetGlobalFloat("_Steps", Quality.steps);
+            Shader.SetGlobalVector("_PFXQuality", new Vector4(Quality.heavyStep, Quality.maxSteps, Quality.tStop, 0f));
             Shader.SetGlobalFloat("_UseDepth", Cfg.useDepth ? 1f : 0f);
             Shader.SetGlobalFloat("_ShadowThreshold", 0.45f);
             Shader.SetGlobalVector("_GlowColor", new Color(1f, 0.52f, 0.2f));   // warm, orange-red further away
@@ -545,7 +593,7 @@ namespace PlumeFX
             Vector3 S = v.boxS;
             // as fine as the budget allows, but no finer than half the smallest element (the noise adds the fine structure)
             float cell = Mathf.Clamp(rMin * 0.5f, 0.2f, 4f);
-            float maxCells = v.cloud != null || v.host ? MaxCellsHost : MaxCellsOther;
+            float maxCells = (v.cloud != null || v.host ? MaxCellsHost : MaxCellsOther) * Quality.cellScale;
             // far volumes coarser, but never coarser than ~0.4 of the typical radius and 0.6 of the smallest one (a thin far
             // column, or the narrow column head in thin air, must not vanish between the cells). The distance from the box
             // just set: v.camDist is still the one of the last frame - for a new section measured from the planet's centre,
@@ -605,7 +653,7 @@ namespace PlumeFX
             Vector3 u = Vector3.Cross(w, Mathf.Abs(w.y) < 0.9f ? Vector3.up : Vector3.right).normalized;
             Vector3 vv = Vector3.Cross(w, u);
             float ext = 2f * rj, len = L + 2f * rj;
-            float cell = Mathf.Max(v.fineStep * 1.25f, Mathf.Pow(ext * ext * len / MaxCellsJet, 1f / 3f), 0.04f);
+            float cell = Mathf.Max(v.fineStep * 1.25f, Mathf.Pow(ext * ext * len / (MaxCellsJet * Quality.jetCellScale), 1f / 3f), 0.04f);
             int x = Cells(ext, cell), z = Cells(len, cell);
             bool re = v.gJA == null || x > v.jx || z > v.jz || x < v.jx * 0.6f || z < v.jz * 0.6f;
             if (re)
@@ -823,7 +871,7 @@ namespace PlumeFX
             }
             if (drawList.Count == 0) { cs.valid = false; return; }
             drawList.Sort((a, b) => b.sortD.CompareTo(a.sortD));   // far first
-            float sc = Mathf.Clamp(Cfg.resolution, 0.2f, 1f);
+            float sc = Quality.resolution;
             int blk = Mathf.Clamp(Mathf.RoundToInt(1f / sc), 1, 4);
             int w = Mathf.Max(1, (cam.pixelWidth + blk - 1) / blk), h = Mathf.Max(1, (cam.pixelHeight + blk - 1) / blk);
             bool temporal = Cfg.temporal && SystemInfo.supportedRenderTargetCount >= 2;
@@ -870,7 +918,7 @@ namespace PlumeFX
             cb.SetGlobalVector(idProj, new Vector4(1f / P.m00, 1f / P.m11, P.m02, P.m12));
             cb.SetGlobalFloat(idPix, 2f / (Mathf.Abs(P.m11) * h));   // size of a small pixel per metre of distance
             cb.SetGlobalVector(idLowTS, new Vector4(1f / w, 1f / h, w, h));
-            cb.SetGlobalVector(idTemporal, new Vector4(TemporalStep, (float)((cs.n * 0.6180339887) % 1.0), temporal ? 1f + cs.n % 64 : 0f, TemporalAirStep));
+            cb.SetGlobalVector(idTemporal, new Vector4(TemporalStep * Quality.temporalScale, (float)((cs.n * 0.6180339887) % 1.0), temporal ? 1f + cs.n % 64 : 0f, TemporalAirStep));
             float px = 2f / w, py = 2f / h;   // the rectangle two small pixels larger (filtering, rounding)
             foreach (Volume v in drawList)
             {
@@ -2292,8 +2340,8 @@ namespace PlumeFX
             camNowL = camL;
             Vector3 sunL = bt.InverseTransformDirection(sunW).normalized;
             int n = volumes.Count;
-            int budget = Cfg.updateBudget;
-            long cellsLeft = BakeCellsPerFrame;   // renderer v2: every rebuild bakes the grids - the optional ones share this budget
+            int budget = Quality.updateBudget;
+            long cellsLeft = (long)(BakeCellsPerFrame * Quality.cellScale);   // renderer v2: every rebuild bakes the grids - the optional ones share this budget
             statUpdated = 0;
             if (n > 0) rrStart = ((rrStart % n) + n) % n;
             for (int k = 0; k < n; k++)
@@ -2326,11 +2374,11 @@ namespace PlumeFX
                     if (!forced) cellsLeft -= (long)v.nx * v.ny * v.nz;   // only the optional rebuilds share the budget
                 }
                 v.visible = v.drawable && Visible(v, camL);
-                v.mr.enabled = v.visible && Cfg.shadows;
+                v.mr.enabled = v.visible && Quality.shadows;
                 v.camDist = Mathf.Max(0f, (v.boxC - camL).magnitude - v.radiusMax);
                 v.nearCam = v.camDist < 1500f;
             }
-            rrStart += Mathf.Max(1, Cfg.updateBudget);
+            rrStart += Mathf.Max(1, Quality.updateBudget);
             RemoveDead();
         }
 
@@ -2761,7 +2809,7 @@ namespace PlumeFX
             // of the next section the flame reaches back over it
             SetSecFade(b, Pid._SecFadeInA, Pid._SecFadeInB, fadeIn, false);
             SetSecFade(b, Pid._SecFadeOutA, Pid._SecFadeOutB, fadeOut, true);
-            b.BakeFloat(Pid._ShadowSteps, v.cloud != null ? Mathf.Min(Cfg.shadowSteps, 3) : Cfg.shadowSteps);   // large ground cloud: one step less
+            b.BakeFloat(Pid._ShadowSteps, v.cloud != null ? Mathf.Min(Quality.shadowSteps, 3) : Quality.shadowSteps);   // large ground cloud: one step less
             b.BakeArray(Pid._Glow, bufG);
             b.BakeArray(Pid._GlowB, bufG2);
             // both: the box, the noise domains, extinction, sun direction

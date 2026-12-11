@@ -140,6 +140,8 @@ namespace PlumeFX
         {
             if (sys != null) sys.Dispose();
             UnityEngine.Random.InitState(42);
+            int ql; if (int.TryParse(Arg("-quality") ?? "", out ql)) Cfg.quality = ql;   // quality level 1-4 (3 = the settings as they are)
+            Quality.Apply();
             SmokeType.Init();
             sys = new PlumeSystem(smokeShader, compositeShader, voxelShader, noise, cube);
             sys.AddCamera(cam);

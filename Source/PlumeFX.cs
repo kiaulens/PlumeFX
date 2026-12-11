@@ -21,6 +21,21 @@ namespace PlumeFX
         // smoke from the pad's flame trenches. Off: our ground cloud replaces both. Liquid engines always keep theirs.
         public static bool stockSurfaceFX = false;
 
+        static string UserFile { get { return Path.Combine(KSPUtil.ApplicationRootPath, "GameData/PlumeFX/PluginData/PlumeFX.cfg"); } }
+
+        public static void SaveUser()
+        {
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(UserFile));
+                ConfigNode root = new ConfigNode();
+                ConfigNode u = root.AddNode("PLUMEFX_USER");
+                u.AddValue("quality", quality);
+                root.Save(UserFile, "PlumeFX - the player's settings from the game's settings menu (quality level 1-4)");
+            }
+            catch (Exception e) { Log("could not save " + UserFile + ": " + e.Message); }
+        }
+
         public static void Load()
         {
             ConfigNode[] nodes = GameDatabase.Instance.GetConfigNodes("PLUMEFX");
@@ -69,7 +84,18 @@ namespace PlumeFX
                 n.TryGetValue("keroloxStrength", ref keroloxStrength);
                 n.TryGetValue("methaloxStrength", ref methaloxStrength);
                 n.TryGetValue("hydrogenStrength", ref hydrogenStrength);
+                n.TryGetValue("quality", ref quality);
             }
+            // the player's choice from the settings menu (per PC, not per save; PluginData: ModuleManager ignores it, so
+            // changing it does not rebuild its cache)
+            ConfigNode user = File.Exists(UserFile) ? ConfigNode.Load(UserFile) : null;
+            if (user != null)
+            {
+                ConfigNode u = user.HasNode("PLUMEFX_USER") ? user.GetNode("PLUMEFX_USER") : user;
+                u.TryGetValue("quality", ref quality);
+            }
+            quality = Mathf.Clamp(quality, Quality.Min, Quality.Max);
+            Quality.Apply();
             ConfigNode[] chute = GameDatabase.Instance.GetConfigNodes("CHUTEFX");
             if (chute != null && chute.Length > 0)
             {
@@ -153,7 +179,7 @@ namespace PlumeFX
             lastUT = Planetarium.GetUniversalTime();
             Cfg.Log("loaded, enabled=" + Cfg.enabled + " shader=" + (smokeShader != null ? smokeShader.name + (smokeShader.isSupported ? " (ok)" : " (NOT supported)") : "MISSING")
                     + " composite=" + (compositeShader != null ? (compositeShader.isSupported ? "ok" : "NOT supported") : "MISSING")
-                    + " voxel=" + (voxelShader != null ? (SystemInfo.supportsComputeShaders ? "ok" : "no compute support") : "MISSING") + " resolution=" + Cfg.resolution.ToString("0.##") + " temporal=" + Cfg.temporal);
+                    + " voxel=" + (voxelShader != null ? (SystemInfo.supportsComputeShaders ? "ok" : "no compute support") : "MISSING") + " quality=" + Cfg.quality + " (resolution " + Quality.resolution.ToString("0.##") + ", steps " + Quality.steps + ") temporal=" + Cfg.temporal);
         }
 
         void OnDestroy()
