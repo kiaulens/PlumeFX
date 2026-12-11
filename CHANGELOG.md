@@ -68,6 +68,9 @@
   behind it like a cone. Before, high up narrow flames sat on a much wider, blunt column.
 - An engine that loses thrust for a frame or two at high speed no longer makes its flame jump back for that frame.
   The log sums these gaps up instead of one line per gap.
+- The exhaust right behind the nozzle more like the SLS boosters: the glowing sheath is a little wider than the nozzle,
+  widens faster in the first metres, is denser and lumpier, and its colour is cream rather than saturated yellow; the
+  plumes of several boosters merge into one bright mass sooner.
 
 ## 1.0.0 (2026-10-05)
 

@@ -487,8 +487,9 @@ float heatAt(float3 p)
 float3 fireColor(float h)
 {
     // solid-fuel flame: white core, yellow, orange towards the cool edge and the end
-    float3 c = lerp(float3(0.9, 0.42, 0.1), float3(1.0, 0.7, 0.3), saturate(h * 2.5));
-    c = lerp(c, float3(1.0, 0.86, 0.55), saturate((h - 0.45) * 3.0));
+    // (cream rather than saturated yellow: the SRB exhaust in the photos; TUFX saturates it further)
+    float3 c = lerp(float3(0.9, 0.42, 0.1), float3(1.0, 0.72, 0.38), saturate(h * 2.5));
+    c = lerp(c, float3(1.0, 0.88, 0.66), saturate((h - 0.45) * 3.0));
     return lerp(c, float3(1.0, 0.97, 0.9), saturate((h - 0.8) * 4.0));
 }
 

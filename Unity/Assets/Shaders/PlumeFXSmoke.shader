@@ -363,7 +363,7 @@ Shader "PlumeFX/Smoke"
                                 // hot and cooler cells with the boiling pattern: the hottest lumps glow, the gaps between
                                 // them stay darker (the exhaust in the photos is full of bright and dark cells)
                                 float cell = saturate(0.5 + (nn - 0.5) * 1.6);
-                                float he = saturate(h * lerp(0.5, 1.3, cell));
+                                float he = saturate(h * lerp(0.4, 1.35, cell));
                                 S += fireColor(he) * (_FireFog * he * he);
                             }
                         }

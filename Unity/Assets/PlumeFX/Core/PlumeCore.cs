@@ -407,7 +407,7 @@ namespace PlumeFX
         // near field: nodes from the column head to the nozzle (fraction of the jet length), density, billows, jet pattern
         static readonly float[] NX = { 0.6f, 0.25f, 0f };
         static readonly float[] ND = { 1.35f, 1.45f, 1.5f };
-        static readonly float[] NL = { 0.9f, 0.8f, 0.65f };   // lumpy right from the nozzle (the exhaust in the photos boils from the exit plane on)
+        static readonly float[] NL = { 0.95f, 0.9f, 0.8f };   // lumpy right from the nozzle (the exhaust in the photos boils from the exit plane on)
         static readonly float[] NJ = { 0.75f, 1f, 1f };
 
         public PlumeSystem(Shader shader, Shader composite, ComputeShader voxel, Texture3D noise, Mesh cubeMesh)
@@ -1246,7 +1246,7 @@ namespace PlumeFX
 
         static float JetThin(float nx, float boostI)
         {
-            return 1f - boostI * 0.3f * Mathf.Clamp01(1f - nx / 0.7f);   // the glowing exhaust stays dense enough to show its lumps
+            return 1f - boostI * 0.15f * Mathf.Clamp01(1f - nx / 0.7f);   // the glowing exhaust stays dense (an opaque, lumpy mass as in the SLS photos)
         }
 
         static void SetJetPt(Pt q, Vector3 pos, float r, float dens, float lumpW, float jetW)
@@ -1389,10 +1389,10 @@ namespace PlumeFX
             {
                 pl.nJets = 0;
                 // one shared jet: starts exactly at the nozzle exit (as wide as the nozzle), widens towards the column head
-                float rN = R * 1.2f + spread;   // slightly larger: the eroded edge then lies on the nozzle rim
+                float rN = R * 1.3f + spread;   // slightly larger: the eroded, lumpy edge then lies on the nozzle rim
                 for (int j = 0; j < 3; j++)
                 {
-                    float rr = rN + (rHead - rN) * NX[j];   // a steady cone up to the column head
+                    float rr = rN + (rHead - rN) * Mathf.Pow(NX[j], 0.7f);   // widening fast right behind the nozzle, then steadily up to the column head
                     SetJetPt(pl.vPts[j], emitL + dirL * (NX[j] * H * squeeze), rr, jd * ND[j] * JetThin(NX[j], boostI), NL[j], NJ[j]);
                 }
                 pl.nVirt = 3;
@@ -1417,7 +1417,7 @@ namespace PlumeFX
                         float f = j == 0 ? 1.15f : NX[j - 1];
                         float x = f * mergeX;
                         Vector3 pw = nz + dirL * (x * squeeze) - off * (Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(f)) * 0.65f);
-                        float rr = rk * 1.2f + (rHead * 0.7f - rk * 1.2f) * Mathf.Clamp01(x / H);   // a steady cone up to the column head
+                        float rr = rk * 1.3f + (rHead * 0.7f - rk * 1.3f) * Mathf.Pow(Mathf.Clamp01(x / H), 0.7f);   // widening fast right behind the nozzle, then up to the column head
                         if (j == 0) SetJetPt(pl.jetPts[k * 4], pw, rr, jd * 0.35f, 0.8f, 0.5f);
                         else SetJetPt(pl.jetPts[k * 4 + j], pw, rr, jd * ND[j - 1] * JetThin(NX[j - 1], boostI), NL[j - 1], NJ[j - 1]);
                     }
