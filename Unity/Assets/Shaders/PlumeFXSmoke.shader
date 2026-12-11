@@ -103,7 +103,16 @@ Shader "PlumeFX/Smoke"
             if (fw > 0.0) dA = densityJet(p, foot, nA, sJ, jA);
             nn = lerp(nG, nA, fw);
             jw = lerp(jG, jA, fw);
-            return lerp(dG, dA, fw);
+            return lerp(dG, dA, fw) * (abs(_PFXDebug - 20.0) < 0.5 ? 1.0 : secFade(p));   // crossfade with the neighbouring sections (not in the grids); debugging 20: off
+        }
+
+        // keep the part of the ray on the side of the plane through P that n points to
+        void clipHalf(float3 ro, float3 rd, float3 P, float3 n, inout float t0, inout float t1)
+        {
+            float dn = dot(rd, n), o = dot(ro - P, n);
+            if (abs(dn) < 1e-6) { if (o < 0.0) t1 = t0; return; }
+            float th = -o / dn;
+            if (dn > 0.0) t0 = max(t0, th); else t1 = min(t1, th);
         }
 
         // the part of the ray (o + t d, |d| = 1) inside the capsule around A-B with radius r (conservative: the caps are
@@ -176,6 +185,10 @@ Shader "PlumeFX/Smoke"
                 float sceneT = eye / max(dot(rdW, _PFXCamFwd), 1e-3);
                 tf = min(tf, sceneT);
             }
+            // beyond the segment shared with the neighbouring section nothing of this section shows (there it only has the
+            // light context of its neighbour): the rays stop at the ends
+            if (_SecFadeOutA.w > 1.5) clipHalf(ro, rd, _SecFadeOutB.xyz, _SecFadeOutA.xyz - _SecFadeOutB.xyz, tn, tf);
+            if (_SecFadeInA.w > 1.5) clipHalf(ro, rd, _SecFadeInA.xyz, _SecFadeInB.xyz - _SecFadeInA.xyz, tn, tf);
             if (tf <= tn) discard;
 
             // where the ray may not jump over empty blocks: near the jet at the nozzle and the flames (they are not in the
@@ -196,14 +209,15 @@ Shader "PlumeFX/Smoke"
             [loop] for (int fi = 0; fi < nfl; fi++)
             {
                 float3 A = _FlA[fi].xyz, B = _FlB[fi].xyz;
-                // the flame and the glowing smoke around it (heatAt: up to 1.45 x the flame length, 1.5 x its widening radius)
+                // the flame and the glowing smoke around it (heatAt: up to HEAT_U x the flame length, 1.5 x its widening radius)
                 float wI = _FlScale.z;
-                float rf = max(_FlA[fi].w * (1.05 + (0.8 + 3.2 * wI) * 1.25) * 1.45, _FlA[fi].w * (1.0 + (1.0 + 2.2 * wI) * 1.45) * 1.5) + 0.5;
+                float wX = _FlScale.w;
+                float rf = max(_FlA[fi].w * (1.05 + (0.8 + 3.2 * wI + 1.8 * wX) * 1.25) * 1.45, _FlA[fi].w * (1.0 + (1.0 + 2.2 * wI + 1.8 * wX)) * 1.5) + 0.5;
                 float c0, c1;
-                if (capsuleSpan(ro, rd, A, A + (B - A) * 1.45, rf, c0, c1)) { tFl0 = min(tFl0, c0); tFl1 = max(tFl1, c1); }
+                if (capsuleSpan(ro, rd, A, A + (B - A) * HEAT_U, rf, c0, c1)) { tFl0 = min(tFl0, c0); tFl1 = max(tFl1, c1); }
             }
             bool flameHit = tFl1 > tn && tFl0 < tf;
-            if (heavy != (fineHit || flameHit)) discard;
+            if (heavy != ((fineHit || flameHit) && abs(_PFXDebug - 22.0) > 0.5)) discard;   // debugging 22: every ray lean
             if (abs(_PFXDebug - 11.0) < 0.5)   // debugging: which pass
             {
                 o.c = heavy ? float4(1.0, 0.0, 0.0, 1.0) : float4(0.0, 1.0, 0.0, 1.0);
@@ -459,7 +473,8 @@ Shader "PlumeFX/Smoke"
                 float t = tn + stepLen * 0.5;
                 [loop] for (int k = 0; k < steps; k++)
                 {
-                    od += densLightGrid(ro + rd * t);
+                    float3 q = ro + rd * t;
+                    od += densLightGrid(q) * secFade(q);   // the shared segment of two sections casts its shadow once
                     if (tHit < 0.0 && od > odEdge) tHit = t;
                     t += stepLen;
                 }

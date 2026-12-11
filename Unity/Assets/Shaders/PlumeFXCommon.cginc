@@ -16,7 +16,32 @@ float _ColWarp;        // displacement of the column in cloud style (x radius of
 float _ColStyle;       // 1 = the volume has column points in cloud style (otherwise the displacement field is skipped)
 float _Count;
 float _LightCount;     // light/shadow only with the first elements (column, ground cloud; without the small booster jets)
-float _FadeInSeg, _FadeOutSeg;   // crossfade with the neighbouring section: this segment fades in or out (-1 = none)
+float _FadeInSeg, _FadeOutSeg;   // crossfade with the neighbouring section: this segment fades in or out (-1 = none; the
+                                 // plugin bakes the grids without it - see secFade)
+// Crossfade with the neighbouring sections of the column, applied when drawing (ray march, shadow), not baked: the light
+// of a section must see the shared segment at full density, otherwise its end looks lit through - right after each new
+// section the firelight of the flames showed as a bright ring that travelled down the column. xyz: ends of the
+// segment (box space), w: 1 = on, 2 = on and the rays stop at the end of the segment (A) / radius of the column there (B).
+// A section that ends there also carries the first points of the next one as light context: they are baked (the light
+// sees them) but never drawn - the crossfade is zero along the axis beyond the shared segment.
+float4 _SecFadeInA, _SecFadeInB, _SecFadeOutA, _SecFadeOutB;
+float segFade(float3 p, float3 a, float3 b, float r, bool fadeOut)
+{
+    float3 sv = b - a;
+    float tr = dot(p - a, sv) / max(dot(sv, sv), 1e-4);
+    float f = smoothstep(0.0, 1.0, tr);
+    if (fadeOut) f = 1.0 - f;
+    // only the column itself (other smoke of the volume beside its axis is not part of the crossfade)
+    float dr = length(p - (a + sv * tr)) / max(r, 0.01);
+    return lerp(f, 1.0, smoothstep(2.0, 3.0, dr));
+}
+float secFade(float3 p)
+{
+    float w = 1.0;
+    if (_SecFadeInA.w > 0.5) w *= segFade(p, _SecFadeInA.xyz, _SecFadeInB.xyz, _SecFadeInB.w, false);
+    if (_SecFadeOutA.w > 0.5) w *= segFade(p, _SecFadeOutA.xyz, _SecFadeOutB.xyz, _SecFadeOutB.w, true);
+    return w;
+}
 float3 _BoxMin, _BoxMax;
 float3 _BoxSize;       // world size of the box (conversion object space -> box space)
 float3 _Up;
@@ -49,7 +74,7 @@ float _FlameN;
 float4 _FlA[MAXF];     // xyz nozzle exit, w radius
 float4 _FlB[MAXF];     // xyz flame tip, w brightness
 float3 _FlPhase;       // flow of the flame streaks (noise space)
-float4 _FlScale;       // x across, y along (1/m)
+float4 _FlScale;       // x across, y along (1/m), z flame intensity (ground), w expansion in thin air (0..3)
 
 // world -> box space (the box hangs on the celestial body: only rotation and translation, size = scale of the cube).
 // gW2O: world -> object of the volume (main pass: _PFXW2O from the plugin, shadow pass: the renderer's matrix)
@@ -117,7 +142,7 @@ void elemAt(int i, float3 p0, float3 dw, float3 dwF, float3 dwc, float light, in
     if (dd > bs.w * bs.w) { gap = min(gap, sqrt(dd) - bs.w); return; }   // outside its hull
     gap = 0.0;
     float4 ca = _PtsC[i];
-    bool seg = ca.z > 0.5;
+    bool seg = ca.z > 0.01;   // linked to the next point (z: strength of the link; ground cloud streams fade their bridges)
     bool isCloud = !seg || ca.w < -1.5;
     float rE = seg ? min(_Pts[i].w, _Pts[i + 1].w) : _Pts[i].w;
     gRLoc = min(gRLoc, rE);
@@ -163,6 +188,9 @@ void elemAt(int i, float3 p0, float3 dw, float3 dwF, float3 dwc, float light, in
     }
     float3 c = a.xyz + sv * t;
     float r = lerp(a.w, ab.w, t);
+    // bridge of a ground cloud stream that fades: it narrows in the middle (at strength 0 two cones inside the two parcels,
+    // so dropping the link afterwards changes nothing)
+    if (seg && ca.w < -1.5) r *= 1.0 - (1.0 - ca.z) * (1.0 - abs(2.0 * t - 1.0));
     float sq = lerp(ba.y, bb.y, t);
     float3 v = p - c;
     float vu = dot(v, _Up);
@@ -429,6 +457,7 @@ float densityLight(float3 p)
     return smoothstep(0.0, 0.5, s) * (1.0 - 0.6 * saturate(eroB)) * dens * cut;
 }
 
+#define HEAT_U 1.8   // the heat glow reaches this far (x flame length); marchFrag's flame capsule and the plugin's box follow it
 // Heat of the exhaust (0..1): white-hot at the nozzle, cools along the jet and outward.
 // The dense smoke there glows itself (glowing fog), then it turns into white smoke.
 float heatAt(float3 p)
@@ -441,13 +470,14 @@ float heatAt(float3 p)
         float3 ax = _FlB[i].xyz - A;
         float L2 = max(dot(ax, ax), 1e-4);
         float u = dot(p - A, ax) / L2;
-        if (u <= -0.02 || u >= 1.45) continue;
+        if (u <= -0.02 || u >= HEAT_U) continue;
         float R = _FlA[i].w;
         float rho = length(p - A - ax * saturate(u));
         float wI = _FlScale.z;                      // long, blazing jet on the ground
-        float rf = R * (1.0 + (1.0 + 2.2 * wI) * saturate(u));   // the hot region widens with the jet
-        // the glow fades out gradually far beyond the flame tip (no edge between the glowing jet and the smoke)
-        float along = 1.0 - smoothstep(0.15 + 0.25 * wI, 1.4, u);
+        float rf = R * (1.0 + (1.0 + 2.2 * wI + 1.8 * _FlScale.w) * saturate(u));   // the hot region widens with the jet (more in thin air)
+        // the glow fades out gradually far beyond the flame tip (no edge between the glowing jet and the smoke); the orange
+        // zone reaches well into the smoke behind the flame
+        float along = 1.0 - smoothstep(0.2 + 0.3 * wI, HEAT_U - 0.05, u);
         float radial = 1.0 - smoothstep(0.6, 1.5, rho / rf);
         h = max(h, along * radial);
     }
@@ -485,7 +515,7 @@ void flameAt(float3 p, out float3 em, out float sig)
         // flame dissolves into the glowing smoke). On the ground (wI) wider and longer blazing, like the fire jet of the
         // Shuttle boosters at launch
         float wI = _FlScale.z;
-        float rf = R * (1.05 + (0.8 + 3.2 * wI) * u);
+        float rf = R * (1.05 + (0.8 + 3.2 * wI + 1.8 * _FlScale.w) * u);   // _FlScale.w: the exhaust expands in thin air
         if (rho >= rf * 1.45) continue;
         if (nn < 0.0)
         {

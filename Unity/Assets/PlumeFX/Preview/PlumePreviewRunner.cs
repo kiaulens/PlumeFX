@@ -10,7 +10,7 @@ namespace PlumeFX
 {
     public static class PlumePreviewRunner
     {
-        const float FPS = 30f;
+        static float FPS = 30f;
 
         class View { public string name; public Camera cam; }
 
@@ -43,6 +43,9 @@ namespace PlumeFX
             if (!string.IsNullOrEmpty(efr)) float.TryParse(efr, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out Cfg.fire);
             // temporal accumulation: PFX_TEMPORAL=0 off; PFX_TSTEP, PFX_TAIR step factors, PFX_TWEIGHT share of the new frame
             if (Environment.GetEnvironmentVariable("PFX_TEMPORAL") == "0") Cfg.temporal = false;
+            Cfg.flicker = EnvFloat("PFX_FLICKER", Cfg.flicker);
+            Cfg.glow = EnvFloat("PFX_GLOW", Cfg.glow);
+            FPS = EnvFloat("PFX_FPS", 30f);   // simulation and video frame rate (the game runs at 60-140 fps)
             PlumeSystem.TemporalStep = EnvFloat("PFX_TSTEP", PlumeSystem.TemporalStep);
             PlumeSystem.TemporalAirStep = EnvFloat("PFX_TAIR", PlumeSystem.TemporalAirStep);
             PlumeSystem.TemporalWeight = EnvFloat("PFX_TWEIGHT", PlumeSystem.TemporalWeight);
@@ -55,6 +58,7 @@ namespace PlumeFX
             PreviewScene scene = new PreviewScene();
             scene.padLevel = (int)EnvFloat("PFX_PAD", Environment.GetEnvironmentVariable("PFX_TRENCH") == "1" ? 3f : 0f);
             scene.boosters = (int)EnvFloat("PFX_BOOST", 1f);
+            scene.boosterOff = EnvFloat("PFX_SPREAD", scene.boosterOff);
             scene.sunElevation = EnvFloat("PFX_SUNEL", scene.sunElevation);
             scene.nozD = EnvFloat("PFX_NOZD", scene.nozD);
             scene.thrustK = EnvFloat("PFX_THRUST", scene.thrustK);
@@ -107,6 +111,7 @@ namespace PlumeFX
             float t = 0f;
             bool cloudLog = Environment.GetEnvironmentVariable("PFX_CLOUDLOG") == "1";
             float nextCloudLog = 0f;
+            int lastVolCount = 0, lastPtCount = 0;
             System.Diagnostics.Stopwatch swGpu = new System.Diagnostics.Stopwatch();
             double gpuAcc = 0; int gpuN = 0; float nextGpuLog = 0f;
             float gpuWin = 5f;   // environment variable PFX_GPUWIN: measuring window in s
@@ -144,10 +149,14 @@ namespace PlumeFX
                                 Lobe L = gg.lobes[li];
                                 Vector3 dv = L.pos - gg.centerL;
                                 float vz = Vector3.Dot(dv, gg.upL);
-                                Debug.Log("PLUMEFX_LOBE " + li + " st" + L.stream + " #" + L.seq + (L.Streaming ? " STREAM" : "") + (L.into != null ? " MERGING" : "") + " r=" + L.r.ToString("F1") + " d=" + L.dens.ToString("F3") + " v=" + L.vel.magnitude.ToString("F0") + " age=" + L.age.ToString("F1") + " hz=" + (dv - gg.upL * vz).magnitude.ToString("F1") + " z=" + vz.ToString("F1") + " sq=" + L.squash.ToString("F2") + " xz=" + L.pos.x.ToString("F0") + "," + L.pos.z.ToString("F0"));
+                                Debug.Log("PLUMEFX_LOBE " + li + " st" + L.stream + " #" + L.seq + (L.Streaming ? " STREAM" : "") + (L.into != null ? " MERGING" : "") + " r=" + L.r.ToString("F1") + " d=" + L.dens.ToString("F3") + " v=" + L.vel.magnitude.ToString("F0") + " age=" + L.age.ToString("F1") + " hz=" + (dv - gg.upL * vz).magnitude.ToString("F1") + " z=" + vz.ToString("F1") + " sq=" + L.squash.ToString("F2") + " lw=" + L.linkW.ToString("F2") + " prot=" + L.prot.ToString("F1") + " xz=" + L.pos.x.ToString("F0") + "," + L.pos.z.ToString("F0"));
                             }
                         }
                     }
+                if (Environment.GetEnvironmentVariable("PFX_VOLLOG") == "1")
+                    foreach (Volume vv in sys.volumes)
+                        if (vv.cloud != null)
+                            Debug.Log("PLUMEFX_VOL t=" + t.ToString("F3") + " grid=" + vv.nx + "x" + vv.ny + "x" + vv.nz + " box=" + vv.boxS.x.ToString("F0") + "," + vv.boxS.y.ToString("F0") + "," + vv.boxS.z.ToString("F0") + " rRefSm=" + vv.cloud.rRefSm.ToString("F2") + " rW=" + vv.cloud.rW.ToString("F2") + " extH=" + vv.cloud.extH.ToString("F1") + " extV=" + vv.cloud.extV.ToString("F1") + " pts=" + vv.pts.Count + " lobes=" + vv.cloud.lobes.Count);
                 if (cloudLog && t >= nextCloudLog)
                 {
                     nextCloudLog = t + 1f;
@@ -157,10 +166,25 @@ namespace PlumeFX
                         GroundCloud gg = vv.cloud;
                         int nStr = 0, nCalm = 0, nAuf = 0; float rMax = 0f;
                         foreach (Lobe L in gg.lobes) { if (L.into != null) nAuf++; else if (L.Streaming) nStr++; else nCalm++; rMax = Mathf.Max(rMax, L.r); }
-                        Debug.Log("PLUMEFX_CLOUD t=" + t.ToString("F0") + " n=" + gg.lobes.Count + " stream=" + nStr + " calm=" + nCalm + " merging=" + nAuf + " rW=" + gg.rW.ToString("F1") + " rMax=" + rMax.ToString("F1") + " R=" + gg.R.ToString("F0") + " S=" + gg.feedS.ToString("F2"));
+                        Debug.Log("PLUMEFX_CLOUD t=" + t.ToString("F0") + " n=" + gg.lobes.Count + " stream=" + nStr + " calm=" + nCalm + " merging=" + nAuf + " rW=" + gg.rW.ToString("F1") + " rMax=" + rMax.ToString("F1") + " R=" + gg.R.ToString("F0") + " S=" + gg.feedS.ToString("F2")
+                            + " | /s: pile=" + gg.stPile + " redundant=" + gg.stRed + " refused=" + gg.stRefused + " undrawn=" + gg.stDropped + " removed=" + gg.stDied);
+                        gg.stPile = gg.stRed = gg.stRefused = gg.stDropped = gg.stDied = 0;
                     }
                 }
+                int nPtsNow = 0; foreach (Volume vv in sys.volumes) nPtsNow += vv.pts.Count;
+                if (nPtsNow > lastPtCount && Environment.GetEnvironmentVariable("PFX_PTLOG") == "1") Debug.Log("PLUMEFX_PT t=" + t.ToString("F3") + " frame=" + frame + " n=" + nPtsNow);
+                lastPtCount = nPtsNow;
+                if (sys.volumes.Count != lastVolCount) { Debug.Log("PLUMEFX_VOLS t=" + t.ToString("F2") + " n=" + sys.volumes.Count); lastVolCount = sys.volumes.Count; }
                 bool shot = nextShot < shotTimes.Length && t + dt * 0.5f >= shotTimes[nextShot];
+                if (shot && Environment.GetEnvironmentVariable("PFX_SECLOG") == "1")
+                    foreach (Volume vv in sys.volumes)
+                    {
+                        string ps = "";
+                        foreach (Pt q in vv.pts) ps += " (" + (q.pos - scene.body.InverseTransformPoint(scene.pos)).magnitude.ToString("F0") + "m r=" + PlumeSystem.Radius(q, vv.growth).ToString("F0") + " age=" + q.age.ToString("F1") + ")";
+                        Debug.Log("PLUMEFX_SEC id=" + vv.id + " open=" + vv.open + " host=" + vv.host + " fadeStart=" + vv.fadeStart + " fadeEnd=" + vv.fadeEnd + " vis=" + vv.visible + " drawable=" + vv.drawable + " prev=" + (vv.prevSec != null ? vv.prevSec.id : -1) + " next=" + (vv.nextSec != null ? vv.nextSec.id : -1) + " n=" + vv.pts.Count + ps);
+                    }
+                if (shot && Environment.GetEnvironmentVariable("PFX_ELEMLOG") == "1") PlumeSystem.DumpHost = true;
+                if (shot) Debug.Log("PLUMEFX_SHOT t=" + t.ToString("F1") + " h=" + pos.y.ToString("F0") + " rho=" + (1.225f * Mathf.Exp(-pos.y / 5600f)).ToString("F3") + " | " + sys.DebugState());
                 bool vid = !string.IsNullOrEmpty(videoView);
                 string shotViews = Environment.GetEnvironmentVariable("PFX_SHOTVIEWS");   // only these views as stills (faster)
                 if (shot || vid)
@@ -198,6 +222,29 @@ namespace PlumeFX
                         }
                         RenderTexture.active = null;
                         v.cam.targetTexture = null;
+                        if (wantShot && Environment.GetEnvironmentVariable("PFX_GRIDDUMP") == "1")
+                            foreach (Volume vv in sys.volumes)
+                            {
+                                if (!vv.host || vv.gA == null || vv.pts.Count < 3) continue;
+                                var req = UnityEngine.Rendering.AsyncGPUReadback.Request(vv.gA, 0, 0, vv.nx, 0, vv.ny, 0, vv.nz);
+                                req.WaitForCompletion();
+                                if (req.hasError) { Debug.Log("PLUMEFX_GRID readback error"); break; }
+                                Vector3 bmin = vv.boxC - vv.boxS * 0.5f;
+                                int n = vv.pts.Count;
+                                Pt pa = vv.pts[n - 2], pb = vv.pts[n - 1];
+                                string gs = "PLUMEFX_GRID vol=" + vv.id + " grid=" + vv.nx + "x" + vv.ny + "x" + vv.nz + " from pt" + (n - 2) + " to head:";
+                                for (int k = 0; k <= 20; k++)
+                                {
+                                    Vector3 q = Vector3.Lerp(pa.pos, pb.pos, k / 20f);
+                                    Vector3 f = q - bmin;
+                                    int ix = Mathf.Clamp((int)(f.x / vv.boxS.x * vv.nx), 0, vv.nx - 1), iy = Mathf.Clamp((int)(f.y / vv.boxS.y * vv.ny), 0, vv.ny - 1), iz = Mathf.Clamp((int)(f.z / vv.boxS.z * vv.nz), 0, vv.nz - 1);
+                                    int z0 = iz * vv.ny * vv.nx;
+                                    var data = req.GetData<ushort>(iz);
+                                    int idx = (iy * vv.nx + ix) * 4;
+                                    gs += " [" + k + ": s=" + Mathf.HalfToFloat(data[idx]).ToString("F2") + " d=" + Mathf.HalfToFloat(data[idx + 1]).ToString("F2") + "]";
+                                }
+                                Debug.Log(gs);
+                            }
                         byte[] png = read.EncodeToPNG();
                         if (wantShot) File.WriteAllBytes(Path.Combine(outDir, Path.Combine("shots", v.name + "_" + shotTimes[nextShot].ToString("00.0").Replace(',', '.') + "s.png")), png);
                         if (wantVid) File.WriteAllBytes(Path.Combine(framesDir, v.name + "_" + frame.ToString("0000") + ".png"), png);

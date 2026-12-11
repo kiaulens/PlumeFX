@@ -54,6 +54,20 @@
 - Fix: grain in thin smoke right around the camera (e.g. the camera inside the column or the cloud). The temporal
   history was reprojected through the planet's transform in single precision, which near the camera moved it by
   pixels; now composed in double precision. The offsets of the samples follow a golden-ratio sequence per pixel.
+- Fix: the transition from the flame into the column flickered briefly now and then (each time the column started a
+  new section, every few seconds after liftoff). The new section shared only one frame of motion with the old one, so
+  the glow of the jet ended in a hard cut; the light of the old section saw its own end lit through (at night a bright
+  ring that travelled down the column); the first frame of a new section was baked far too coarsely; and its box cut
+  off the end of the flame for a few frames. Now the sections share a whole segment, cross-fade only when drawn (the
+  light sees the full smoke and the start of the next section), and the flame region is always inside the box.
+- Ground cloud calmer: a billow that merges into a neighbour now sinks into it over seconds instead of vanishing within
+  a second, its shape adapts slowly, and more billows may exist at once. The bridges along the fast streams fade out
+  instead of disappearing in one frame and no longer jump between neighbours.
+- The orange zone behind the flame reaches further into the smoke (the glow of the hot exhaust and the firelight).
+- In thin air the flame opens wider and gets longer (the exhaust expands), and the column starts narrower and widens
+  behind it like a cone. Before, high up narrow flames sat on a much wider, blunt column.
+- An engine that loses thrust for a frame or two at high speed no longer makes its flame jump back for that frame.
+  The log sums these gaps up instead of one line per gap.
 
 ## 1.0.0 (2026-10-05)
 

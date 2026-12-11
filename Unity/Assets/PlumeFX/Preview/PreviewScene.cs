@@ -15,7 +15,7 @@ namespace PlumeFX
         public const float NozzleAbovePad = 11.3f;
         public static readonly string[] PadNames = { "flat", "KSC 1", "KSC 2", "KSC 3" };
         public static readonly string[] Views = { "side", "chase", "top", "below", "near", "padclose", "nozzle", "far", "orbit", "spectator",
-                                                  "trench", "wide", "shadow", "front", "behind", "launch", "behindhigh" };
+                                                  "trench", "wide", "shadow", "front", "behind", "launch", "behindhigh", "high" };
 
         // settings: the runner takes them from its PFX_* environment variables, the viewer from its panel
         // padLevel 0: a round pad 0.6 m high on flat ground. 1-3: the KSC launch pad at that level, as measured in game
@@ -24,6 +24,7 @@ namespace PlumeFX
         // exits north, east and south (two emitters each north and south), level 3 north and south.
         public int padLevel;
         public int boosters = 1;
+        public float boosterOff = 1.95f;         // distance of the four boosters from the axis (m)
         public float nozD = 0.95f;               // nozzle exit (bell 1.0 m), measured from the part geometry in game
         public float thrustK = 250f;             // kN per booster
         public float accel = 21f;                // thrust acceleration m/s^2 (e.g. 11.5 = slow launch, TWR ~1.2)
@@ -222,7 +223,7 @@ namespace PlumeFX
             for (int i = 0; i < boosters; i++)
             {
                 float a = i * Mathf.PI * 0.5f + Mathf.PI * 0.25f;
-                Vector3 off = boosters == 1 ? Vector3.zero : new Vector3(Mathf.Cos(a), 0f, Mathf.Sin(a)) * 1.95f;
+                Vector3 off = boosters == 1 ? Vector3.zero : new Vector3(Mathf.Cos(a), 0f, Mathf.Sin(a)) * boosterOff;
                 GameObject b = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
                 b.transform.SetParent(rocket, false); b.transform.localScale = new Vector3(1.3f, boosters == 1 ? 7f : 4.5f, 1.3f); b.transform.localPosition = off + new Vector3(0f, boosters == 1 ? 8f : 5.5f, 0f);
                 if (boosters == 1) core.SetActive(false);
@@ -427,6 +428,14 @@ namespace PlumeFX
                     c.position = new Vector3(-70f, 9f, -125f);
                     c.LookAt(new Vector3(0f, 10f, -50f));
                     break;
+                case "high":        // from the side onto the rocket in flight, slightly below: flame -> jet -> column (at altitude)
+                    {
+                        Vector3 side = Vector3.Cross(rt.up, Vector3.forward).normalized;
+                        Vector3 look = rpos - rt.up * 45f;
+                        c.position = look - side * 40f + Vector3.forward * -150f - rt.up * 15f;
+                        c.LookAt(look);
+                        break;
+                    }
                 case "below":       // from the ground up to the rocket
                     c.position = new Vector3(-90f, 4f, -120f);
                     c.LookAt(rpos - rt.up * 10f);

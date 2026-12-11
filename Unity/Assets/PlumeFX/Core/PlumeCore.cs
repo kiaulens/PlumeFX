@@ -124,6 +124,10 @@ namespace PlumeFX
         public float capF = 1f, sqF = 1f, growF = 1f;   // random per parcel: final size, tower shape, growth
         public int stream, seq;           // stream (0..MaxExits-1 = trench exit, MaxExits+ = direction from the impact) and order within it
         public Lobe into;                 // merges into this parcel
+        public float prot;                // while merging: how far it still sticks out of the target (m; < 0 = inside)
+        public float linkW;               // drawn link (bridge) to the next parcel of its stream: strength, fades out
+        public Lobe linkTo;
+        public bool linkedFrom;           // a bridge of the stream ends at this parcel (drawing)
         public bool dead;
         // terrain: the parcel lies on the visible ground (pad, terrain), not in the flame shaft under the pad
         public bool gInit;
@@ -155,6 +159,7 @@ namespace PlumeFX
         public bool anyYoung;                             // young parcels present (shader: fine knobs)
         public Vector3 noiseK;
         public List<Lobe> lobes = new List<Lobe>();
+        public int stPile, stRed, stRefused, stDropped, stDied;   // statistics (preview log): merges begun, refused, not drawn, removed
     }
 
     internal class Volume
@@ -214,7 +219,12 @@ namespace PlumeFX
         public PlumeInput lastIn;         // the last input: held through short gaps in the emission
         public Transform lastBt;
         public float lastEmitT;           // real time of the last emission
+        public float lastGameT;           // game time of the last emission
         public int idleFrames;            // frames without emission so far
+        public List<Vector3> lastNozL = new List<Vector3>(), lastTrenchL = new List<Vector3>();   // the last input, body-local
+        public Vector3 lastEmitInL, lastDirInL;
+        public int holdN, holdMax;        // gaps held since the last log line, longest
+        public float holdLogT = -100f;
         public string dbg = "";
         // near field as virtual points at the head of the open column: from the head to the nozzle (local)
         public bool jetActive;
@@ -237,6 +247,7 @@ namespace PlumeFX
         public float flowSpeed, flameSpeed;
         public float fireFog;             // self-glow of the hot smoke at the nozzle
         public float flameI;              // 0..1: long, wide, blazing fire jet (on the ground)
+        public float flameX;              // expansion of the exhaust in thin air (0 on the ground, up to 3): the flame cone opens
         public float jetH;                // jet length (handover to the column)
         public float vRocket;             // speed of the nozzle (smoothed): slow = much smoke per metre, thick column
         public Vector3 lastEmitL;
@@ -290,6 +301,10 @@ namespace PlumeFX
         public static readonly int _Extinction = Shader.PropertyToID("_Extinction");
         public static readonly int _FadeInSeg = Shader.PropertyToID("_FadeInSeg");
         public static readonly int _FadeOutSeg = Shader.PropertyToID("_FadeOutSeg");
+        public static readonly int _SecFadeInA = Shader.PropertyToID("_SecFadeInA");
+        public static readonly int _SecFadeInB = Shader.PropertyToID("_SecFadeInB");
+        public static readonly int _SecFadeOutA = Shader.PropertyToID("_SecFadeOutA");
+        public static readonly int _SecFadeOutB = Shader.PropertyToID("_SecFadeOutB");
         public static readonly int _FineA = Shader.PropertyToID("_FineA");
         public static readonly int _FineB = Shader.PropertyToID("_FineB");
         public static readonly int _FineR = Shader.PropertyToID("_FineR");
@@ -369,12 +384,17 @@ namespace PlumeFX
         Vector3[] eP = new Vector3[Volume.MAXP];
         float[] eR = new float[Volume.MAXP], eD = new float[Volume.MAXP], eSq = new float[Volume.MAXP], eLw = new float[Volume.MAXP], eJw = new float[Volume.MAXP], eYw = new float[Volume.MAXP], eEb = new float[Volume.MAXP], eCs = new float[Volume.MAXP];
         bool[] eLink = new bool[Volume.MAXP];
+        float[] eLinkW = new float[Volume.MAXP];   // strength of the link (ground cloud streams: it fades before it is dropped)
         int[] eCut = new int[Volume.MAXP];
         float lastRenderTime = -1f;
         Vector3 lastWind;
         List<Lobe> lobeSel = new List<Lobe>();
+        float renderDt;                   // time since the last frame (render time)
+        Vector3 camNowL;                  // camera of this frame (local)
         int[] stCnt = new int[GroundCloud.MaxExits + 8], stMin = new int[GroundCloud.MaxExits + 8], stMax = new int[GroundCloud.MaxExits + 8];
-        static float LobePrio(Lobe L) { return (L.Streaming ? 1000f : 0f) + L.r - (L.into != null ? 500f : 0f); }
+        // which parcels to draw first when the elements run short: the streams, then the calm ones by size; merging ones last,
+        // those deepest inside their target first to go
+        static float LobePrio(Lobe L) { return (L.Streaming ? 1000f : 0f) + L.r - (L.into != null ? 500f - 100f * Mathf.Clamp(L.prot / Mathf.Max(L.r, 0.1f), -1f, 1f) : 0f); }
         const float SMOOTHK = 0.4f;       // soft union of the billows (fraction of the radius)
         const float WARP = 0.5f;         // displacement of space in the ground cloud (x billow radius): billow shapes without detached pieces
         const float COLWARP = 0.45f;     // the same for the column (x radius of the chain at that point): like the ground cloud, without shreds
@@ -502,6 +522,7 @@ namespace PlumeFX
 
         public bool skipBake;             // viewer measurement: keep the grids of the last bake
         public static int skipKernels;    // viewer measurement: 1 Bake, 2 Light, 4 Coarse, 8 BakeJet are not dispatched
+        public static bool DumpHost;      // debugging (preview): log the elements of the next host volume built
 
         void Bake(Volume v, float rRef, float rMin)
         {
@@ -511,8 +532,12 @@ namespace PlumeFX
             // as fine as the budget allows, but no finer than half the smallest element (the noise adds the fine structure)
             float cell = Mathf.Clamp(rMin * 0.5f, 0.2f, 4f);
             float maxCells = v.cloud != null || v.host ? MaxCellsHost : MaxCellsOther;
-            // far volumes coarser, but never coarser than ~0.4 of the typical radius (a thin far column must not vanish)
-            cell = Mathf.Max(cell, Mathf.Pow(Mathf.Max(S.x * S.y * S.z, 1f) / maxCells, 1f / 3f), Mathf.Min(v.camDist * 0.0015f, rRef * 0.4f));
+            // far volumes coarser, but never coarser than ~0.4 of the typical radius and 0.6 of the smallest one (a thin far
+            // column, or the narrow column head in thin air, must not vanish between the cells). The distance from the box
+            // just set: v.camDist is still the one of the last frame - for a new section measured from the planet's centre,
+            // which baked its first frame far too coarsely (one blurred frame at every new section)
+            float camDist = Mathf.Max(0f, (v.boxC - camNowL).magnitude - v.radiusMax);
+            cell = Mathf.Max(cell, Mathf.Pow(Mathf.Max(S.x * S.y * S.z, 1f) / maxCells, 1f / 3f), Mathf.Min(camDist * 0.0015f, Mathf.Min(rRef * 0.4f, rMin * 0.6f)));
             int x = Cells(S.x, cell), y = Cells(S.y, cell), z = Cells(S.z, cell);
             // reallocate when the grid must grow or became much too large (keeps the size while the box changes a little)
             bool re = v.gA == null || x > v.nx || y > v.ny || z > v.nz || x < v.nx * 0.6f || y < v.ny * 0.6f || z < v.nz * 0.6f;
@@ -1148,6 +1173,27 @@ namespace PlumeFX
             foreach (Volume v in volumes) { v.flames.Clear(); v.fineR = 0f; v.host = false; }
         }
 
+        // the next section of the column: it takes over the last two points of the previous one (their segment is shared and
+        // crossfaded) and starts with the new head
+        Volume NextSection(Plume pl, Volume old, SmokeType ty, Pt head)
+        {
+            Pt carry = (old != null && old.pts.Count > 0) ? old.pts[old.pts.Count - 1] : null;
+            Pt carry2 = (old != null && old.pts.Count > 1) ? old.pts[old.pts.Count - 2] : null;
+            if (old != null && carry2 != null) old.fadeEnd = true;
+            if (old != null) old.open = false;
+            Volume vol = NewVolume(ty);
+            pl.column = vol;
+            if (vol == null) return null;
+            vol.owner = pl;
+            vol.anchored = true;
+            vol.anchorL = old != null ? old.anchorL : pl.anchorL;   // same pattern across the section boundary
+            if (old != null && carry2 != null) { old.nextSec = vol; vol.prevSec = old; }
+            if (carry2 != null) { vol.pts.Add(carry2.Clone()); vol.fadeStart = true; }
+            if (carry != null) vol.pts.Add(carry.Clone());
+            vol.pts.Add(head);
+            return vol;
+        }
+
         Pt MakePt(Vector3 pL, float r0, float dens, float squash, SmokeType t)
         {
             Pt p = new Pt();
@@ -1214,11 +1260,25 @@ namespace PlumeFX
         {
             Plume pl;
             if (!plumes.TryGetValue(key, out pl)) { pl = new Plume(); plumes[key] = pl; Cfg.Log("Plume " + key + " started"); }
-            if (pl.idleFrames > 0) Cfg.Log("Plume " + key + " held over " + pl.idleFrames + " frame(s) without thrust");
+            if (pl.idleFrames > 0)
+            {
+                // (summed up: at burnout some engines flicker between thrust and none every other frame)
+                pl.holdN++; pl.holdMax = Mathf.Max(pl.holdMax, pl.idleFrames);
+                if (Time.unscaledTime - pl.holdLogT > 5f) LogHolds(key, pl);
+            }
             pl.lastIn = a;
             pl.lastBt = bt;
             pl.lastEmitT = Time.unscaledTime;
+            pl.lastGameT = Time.time;
             pl.idleFrames = 0;
+            // the nozzles relative to the celestial body: a held frame carries them along with the rocket (KSP moves the world
+            // under the vessel, so the world positions of the last input are stale a frame later)
+            pl.lastNozL.Clear();
+            foreach (Vector3 n in a.nozW) pl.lastNozL.Add(bt.InverseTransformPoint(n));
+            pl.lastTrenchL.Clear();
+            foreach (Vector3 n in a.trenchW) pl.lastTrenchL.Add(bt.InverseTransformPoint(n));
+            pl.lastEmitInL = bt.InverseTransformPoint(a.emitW);
+            pl.lastDirInL = bt.InverseTransformDirection(a.dir);
             EmitPlume(pl, a, bt, dt);
         }
 
@@ -1244,7 +1304,10 @@ namespace PlumeFX
 
             // sizes: everything in nozzle diameters, grows in thin air (the jet expands)
             float r0 = Mathf.Max(dEff * Cfg.columnRadius * ty.size * expand, spread * 1.4f + dMax * 1.3f);   // column
-            const float rStartCol = 0.55f;
+            // in thin air the column starts narrower relative to its final width and widens behind the flame like a cone (it
+            // used to start at 0.55 of its - there 2-4 x larger - width: a wide blunt cap right behind narrow flames)
+            float xp = expand - 1f;                                          // 0 on the ground, up to 3 in thin air
+            float rStartCol = 0.55f / Mathf.Pow(expand, 0.6f);
             float rHead = r0 * rStartCol;                                    // column head = end of the jet
             // fire jet: long and blazing on the ground (dense air, like a Shuttle launch), shorter and weaker with altitude.
             // The near field (smoke around the jet, handover to the column) keeps its length - the flame reaches into the column
@@ -1252,7 +1315,8 @@ namespace PlumeFX
             float thrF = (0.55f + 0.45f * thr) * dMax;
             float Lf0 = Cfg.flameLength * thrF * Mathf.Sqrt(expand);          // near field as before (longer in thin air)
             // visible fire jet: long and blazing on the ground, shorter with altitude - without smoke (vacuum) only a short core
-            float Lf = (Cfg.flameLength * (0.45f + 0.55f * fI) + Cfg.flameBoost * fI) * thrF * (1f + 0.25f * (Mathf.Sqrt(expand) - 1f));
+            // (the exhaust expands in thin air: the glowing plume gets longer and wider - see the flame cone in the shader)
+            float Lf = (Cfg.flameLength * (0.45f + 0.55f * fI) + Cfg.flameBoost * fI) * thrF * (1f + 0.4f * (expand - 1f));
             float H = Mathf.Max(Lf0 * 1.3f + 0.5f * Mathf.Max(Lf - Lf0, 0f), dMax * 3f) + spread;   // jet length up to the handover to the column
             pl.jetH = H;
             float dens = densF * (0.4f + 0.6f * Mathf.Sqrt(thr)) * hiFade;
@@ -1300,8 +1364,10 @@ namespace PlumeFX
             // fire jet per nozzle, plus its glow on the smoke right around it
             pl.flames.Clear();
             float boostI = Cfg.flameBoost > 0f ? fI : 0f;
+            pl.flameX = Mathf.Max(expand - 1f, 0f);
             float flick = Flicker(lastRenderTime > 0f ? lastRenderTime : 0f, pl.noiseSeed.x + pl.noiseSeed.y);
-            float bright = Cfg.fire * 0.5f * (0.35f + 0.65f * thr) * (1f + Cfg.fireBoost * boostI) * (0.65f + 0.35f * fI) * Mathf.Sqrt(flick);   // flame core (HDR), weaker higher up
+            float bright = Cfg.fire * 0.5f * (0.35f + 0.65f * thr) * (1f + Cfg.fireBoost * boostI) * (0.65f + 0.35f * fI) * Mathf.Sqrt(flick)
+                           / (1f + 0.35f * Mathf.Max(expand - 1f, 0f));   // flame core (HDR), weaker higher up (and spread over the wider plume)
             pl.fireFog = Cfg.fire * (0.4f + 0.6f * thr) * (1f + 0.5f * Cfg.fireBoost * boostI) * Mathf.Sqrt(flick);
             pl.flick = flick;
             pl.flameI = boostI;
@@ -1311,7 +1377,8 @@ namespace PlumeFX
                 Vector3 A = bt.InverseTransformPoint(a.nozW[k]);
                 float lk = Lf * rk / R;
                 pl.flames.Add(new Flame { a = A, b = A + dirL * lk, r = rk, bright = bright });
-                if (Cfg.glow > 0f) glows.Add(new Glow { pos = A + dirL * (lk * 0.05f), posB = A + dirL * (lk * 1.0f), strength = Cfg.glow * thr * (1f + 1.5f * boostI) * flick, radius = rk * (3.4f + 6.5f * boostI) });
+                // (along the flame and on into the smoke behind it: the hot exhaust lights the column head)
+                if (Cfg.glow > 0f) glows.Add(new Glow { pos = A + dirL * (lk * 0.05f), posB = A + dirL * (lk * 1.35f), strength = Cfg.glow * thr * (1f + 1.5f * boostI) * flick, radius = rk * (3.4f + 6.5f * boostI + 2f * pl.flameX) });
             }
 
             // ----- near field -----
@@ -1397,26 +1464,7 @@ namespace PlumeFX
             if (column)
             {
                 Volume vol = pl.column;
-                if (vol == null || !vol.open || vol.dead || vol.pts.Count >= Volume.COLMAX)
-                {
-                    Pt carry = (vol != null && vol.pts.Count > 0) ? vol.pts[vol.pts.Count - 1] : null;
-                    Pt carry2 = (vol != null && vol.pts.Count > 1) ? vol.pts[vol.pts.Count - 2] : null;
-                    Volume old = vol;
-                    if (old != null && carry2 != null) old.fadeEnd = true;
-                    if (old != null) old.open = false;
-                    vol = NewVolume(ty);
-                    pl.column = vol;
-                    if (vol != null)
-                    {
-                        vol.owner = pl;
-                        vol.anchored = true;
-                        vol.anchorL = old != null ? old.anchorL : pl.anchorL;   // same pattern across the section boundary
-                        if (old != null && carry2 != null) { old.nextSec = vol; vol.prevSec = old; }
-                        if (carry2 != null) { vol.pts.Add(carry2.Clone()); vol.fadeStart = true; }
-                        if (carry != null) vol.pts.Add(carry.Clone());
-                        vol.pts.Add(ColumnPt(pL, gR0, dens, gSq, gMul, gNear, rSt, foot, wideT, rFootT, ty));
-                    }
-                }
+                if (vol == null || !vol.open || vol.dead) vol = NextSection(pl, vol, ty, ColumnPt(pL, gR0, dens, gSq, gMul, gNear, rSt, foot, wideT, rFootT, ty));
                 else
                 {
                     // last point = head at the jet end (carried along); far enough from the one before -> it stays in place
@@ -1425,12 +1473,17 @@ namespace PlumeFX
                     float spacing = Mathf.Max(r0 * Cfg.columnSpacing, 6f);
                     float dist = (pL - (prev != null ? prev.pos : head.pos)).magnitude;
                     if ((pL - head.pos).magnitude > 5000f) { vol.open = false; pl.column = null; }
-                    else if (prev == null || dist >= spacing) vol.pts.Add(ColumnPt(pL, gR0, dens, gSq, gMul, gNear, rSt, foot, wideT, rFootT, ty));
+                    else if ((prev == null || dist >= spacing) && vol.pts.Count < Volume.COLMAX) vol.pts.Add(ColumnPt(pL, gR0, dens, gSq, gMul, gNear, rSt, foot, wideT, rFootT, ty));
                     else
                     {
                         head.pos = pL; head.age = 0f; head.vel = Vector3.zero; head.r0 = gR0; head.dens0 = dens; head.rStart = rSt;
                         head.gMul = gMul; head.gMul0 = gMul; head.squash = gSq; head.sq0 = gSq; head.gNear = gNear;
                         head.foot = foot; head.wideT = wideT; head.rFootT = rFootT; head.wide = 1f;
+                        // section full and the head a whole spacing on: the section ends with the head, the next one begins.
+                        // Both share the whole last segment (crossfade over its length) - it used to be split one frame after
+                        // the last point, so the shared segment was one frame of motion long: a hard cut right behind the jet,
+                        // where the glow of the new section ended abruptly
+                        if (prev != null && dist >= spacing) vol = NextSection(pl, vol, ty, ColumnPt(pL, gR0, dens, gSq, gMul, gNear, rSt, foot, wideT, rFootT, ty));
                     }
                 }
             }
@@ -1630,10 +1683,32 @@ namespace PlumeFX
                     if (pl.groundVol != null && pl.groundVol.cloud != null) pl.groundVol.cloud.feeding = false;
                     if (gone == null) gone = new List<string>();
                     gone.Add(kv.Key);
+                    if (pl.holdN > 0) LogHolds(kv.Key, pl);
                     Cfg.Log("Plume " + kv.Key + " ended");
                 }
             if (gone != null) foreach (string k in gone) plumes.Remove(k);
-            foreach (Plume pl in held) EmitPlume(pl, pl.lastIn, pl.lastBt, 0f);   // as in a frame without a physics step
+            foreach (Plume pl in held) EmitPlume(pl, HeldInput(pl), pl.lastBt, 0f);   // as in a frame without a physics step
+        }
+
+        // the last input, carried along with the rocket since then (world positions rebuilt from the body-local ones)
+        PlumeInput HeldInput(Plume pl)
+        {
+            PlumeInput a = pl.lastIn, h = new PlumeInput();
+            Transform bt = pl.lastBt;
+            Vector3 mv = -pl.lastDirInL * (pl.vValid ? pl.vRocket * Mathf.Clamp(Time.time - pl.lastGameT, 0f, 0.3f) : 0f);
+            h.type = a.type; h.dir = bt.TransformDirection(pl.lastDirInL); h.thr = a.thr; h.dEff = a.dEff; h.dMax = a.dMax; h.spread = a.spread;
+            h.tTot = a.tTot; h.rho = a.rho; h.hGround = a.hGround;
+            h.emitW = bt.TransformPoint(pl.lastEmitInL + mv);
+            foreach (Vector3 n in pl.lastNozL) h.nozW.Add(bt.TransformPoint(n + mv));
+            h.nozD.AddRange(a.nozD);
+            foreach (Vector3 n in pl.lastTrenchL) h.trenchW.Add(bt.TransformPoint(n));
+            return h;
+        }
+
+        void LogHolds(string key, Plume pl)
+        {
+            Cfg.Log("Plume " + key + " held over " + pl.holdN + " gap(s) without thrust (longest " + pl.holdMax + " frame(s))" + (pl.holdLogT > 0f ? " since " + (Time.unscaledTime - pl.holdLogT).ToString("F0") + " s" : ""));
+            pl.holdLogT = Time.unscaledTime; pl.holdN = 0; pl.holdMax = 0;
         }
 
         // ---------- motion ----------
@@ -1777,8 +1852,8 @@ namespace PlumeFX
             v.lastUpd = int.MinValue / 2;   // redraw at once
         }
 
-        const int MAXPARCELS = 80;        // smoke parcels per ground cloud in total (fast stream + calm ones)
-        const int MAXCALM = 36;           // calm parcels: above this the most redundant ones merge
+        const int MAXPARCELS = 104;       // smoke parcels per ground cloud in total (fast stream + calm ones + merging ones)
+        const int MAXCALM = 40;           // calm parcels: above this the most redundant ones merge
         const float SQFAST = 0.36f;       // fast stream: flat layer along the ground (wall jet), only the head gets tall
 
         // rotate the horizontal direction about the vertical
@@ -1789,7 +1864,7 @@ namespace PlumeFX
 
         void AddParcel(GroundCloud g, int stream, Vector3 pos, Vector3 vel, float r)
         {
-            if (g.lobes.Count >= MAXPARCELS) return;   // (practically never happens: the calm ones are limited all the time)
+            if (g.lobes.Count >= MAXPARCELS) { g.stRefused++; return; }   // (practically never happens: the calm ones are limited all the time)
             g.lobes.Add(new Lobe { stream = stream, seq = g.seqNext++, pos = pos, origin = pos, vel = vel, v0 = Mathf.Max(vel.magnitude, 1f), r = r, squash = SQFAST,
                 capF = UnityEngine.Random.Range(0.75f, 1.25f), sqF = UnityEngine.Random.Range(0.85f, 1.15f), growF = UnityEngine.Random.Range(0.8f, 1.2f) });
         }
@@ -1819,6 +1894,21 @@ namespace PlumeFX
             if (sm == null) return false;
             sm.into = best;
             return true;
+        }
+
+        // distance in the shape of a parcel with this squash (its vertical axis scaled: 1 = its horizontal radius)
+        static float NormDist(GroundCloud g, Vector3 d, float sq)
+        {
+            float z = Vector3.Dot(d, g.upL);
+            Vector3 h = d - g.upL * z;
+            z /= Mathf.Max(sq, 0.05f);
+            return Mathf.Sqrt(h.sqrMagnitude + z * z);
+        }
+
+        // how far parcel L sticks out of T (m, in T's horizontal scale; <= 0 = inside), conservatively
+        static float Protrusion(GroundCloud g, Lobe L, Lobe T)
+        {
+            return NormDist(g, L.pos - T.pos, T.squash) + L.r * Mathf.Max(1f, L.squash / Mathf.Max(T.squash, 0.05f)) - T.r;
         }
 
         // horizontal distance from the cloud centre relative to the reach (0 = pad, ~1 = front)
@@ -1960,6 +2050,8 @@ namespace PlumeFX
             }
 
             // ----- motion -----
+            // many parcels at once (a long hold on the pad): merging ones are absorbed faster, so that the new ones keep coming
+            float crowd = 1f + 3f * Mathf.Clamp01((g.lobes.Count - 0.75f * MAXPARCELS) / (0.25f * MAXPARCELS));
             Vector3 wh = Vector3.ProjectOnPlane(lastWind, up) * Cfg.groundDrift;   // the cloud drifts with the surface wind
             if (dt > 0f) g.centerL += wh * dt;
             float rCap = Mathf.Max(Rm * 0.55f, 8f);   // big billows
@@ -1980,21 +2072,35 @@ namespace PlumeFX
                         L.into = T;
                         if (dtUT > 0f)
                         {
+                            // it is absorbed: it moves after the target slowly and gives it its volume. The part still sticking out
+                            // of the target only recedes calmly (a billow sinks into its neighbour over seconds; it used to shrink
+                            // within a second wherever it was - parts of the cloud vanished suddenly); once inside it goes quickly
+                            float pOld = Protrusion(g, L, T);
                             Vector3 dv = T.pos - L.pos;
                             float dl = dv.magnitude;
                             if (dl > 0.01f) L.pos += dv / dl * Mathf.Min(dl, 3f * dtUT);
                             float rOld = L.r;
-                            L.r *= Mathf.Exp(-dtUT / 0.8f);
+                            float rNew = rOld * Mathf.Exp(-dtUT / 0.8f);
+                            if (pOld > 0f)
+                            {
+                                float vp = Mathf.Max(2f, 0.05f * T.r) * crowd;
+                                float k = Mathf.Max(1f, L.squash / Mathf.Max(T.squash, 0.05f));
+                                float rKeep = (T.r + pOld - vp * dtUT - NormDist(g, L.pos - T.pos, T.squash)) / k;
+                                rNew = Mathf.Max(rNew, Mathf.Min(rOld, rKeep));
+                            }
+                            L.r = rNew;
                             float add = rOld * rOld * rOld - L.r * L.r * L.r;
                             T.r = Mathf.Min(Mathf.Pow(T.r * T.r * T.r + add, 1f / 3f), Mathf.Max(T.r, CapAt(g, T, rCap, Rm)));
+                            L.prot = Protrusion(g, L, T);
                         }
                         // only remove it when tiny (and faded out by then) - otherwise a remainder still sticking out pops away.
-                        // shape and density glide to the target (if the target itself merges into another one, it switches - without a jump)
+                        // density and shape glide to the target (if the target itself merges into another one, it switches - without
+                        // a jump); the shape slowly: a tall billow merging into a flat one would otherwise collapse at once
                         if (dtUT > 0f)
                         {
                             float kf = Mathf.Clamp01(dtUT / 0.4f);
                             L.dens += (T.dens * Mathf.SmoothStep(0f, 1f, L.r / Mathf.Max(0.3f * T.r, 0.01f)) - L.dens) * kf;
-                            L.squash += (T.squash - L.squash) * kf;
+                            L.squash += (T.squash - L.squash) * Mathf.Clamp01(dtUT / (L.prot > 0f ? 4f : 0.6f));
                         }
                         if (L.r < 0.08f * T.r || L.r < 0.8f) L.dead = true;
                         continue;
@@ -2112,14 +2218,14 @@ namespace PlumeFX
                     Lobe B = g.lobes[j];
                     if (B.dead || B.into != null || B.Streaming || B.r > A.r) continue;
                     float lim = A.r * 0.75f - B.r * 0.15f;
-                    if (lim > 0f && (B.pos - A.pos).sqrMagnitude < lim * lim) B.into = A;
+                    if (lim > 0f && (B.pos - A.pos).sqrMagnitude < lim * lim) { B.into = A; g.stPile++; }
                 }
             }
             // ----- limit the calm parcels (if the rocket stays on the ground, new ones keep coming) -----
             int calm = 0;
             foreach (Lobe L in g.lobes) if (!L.dead && L.into == null && !L.Streaming) calm++;
-            for (int k = 0; k < 8 && calm > MAXCALM; k++) { if (!MergeRedundant(g)) break; calm--; }
-            for (int i = g.lobes.Count - 1; i >= 0; i--) if (g.lobes[i].dead) g.lobes.RemoveAt(i);
+            for (int k = 0; k < 8 && calm > MAXCALM; k++) { if (!MergeRedundant(g)) break; calm--; g.stRed++; }
+            for (int i = g.lobes.Count - 1; i >= 0; i--) if (g.lobes[i].dead) { g.lobes.RemoveAt(i); g.stDied++; }
 
             // key figures: typical parcel size (for the noise), extent (log)
             float s3 = 0f, s4 = 0f, ext = 0f;
@@ -2148,6 +2254,7 @@ namespace PlumeFX
             // flow in the jet and in the flame (frame time, smooth even without a new physics step)
             float dtR = lastRenderTime < 0f ? 0f : Mathf.Clamp(time - lastRenderTime, 0f, 0.1f);
             lastRenderTime = time;
+            renderDt = dtR;
             if (dtR > 0f)
                 foreach (Plume pl in plumes.Values)
                 {
@@ -2156,6 +2263,7 @@ namespace PlumeFX
                     pl.flamePhase = Wrap50(pl.flamePhase + pl.dirL * (pl.flameSpeed * dtR * pl.flameScaleA));
                 }
             Vector3 camL = bt.InverseTransformPoint(camPos);
+            camNowL = camL;
             Vector3 sunL = bt.InverseTransformDirection(sunW).normalized;
             int n = volumes.Count;
             int budget = Cfg.updateBudget;
@@ -2214,6 +2322,45 @@ namespace PlumeFX
             return true;
         }
 
+        // the region around a flame that the shader draws (flame cone and heat glow; marchFrag's capsule): radius, and how far
+        // along (x flame length, HEAT_U in PlumeFXCommon.cginc)
+        const float HeatU = 1.8f;
+        static float FlameReach(float r, float wI, float wX)
+        {
+            return Mathf.Max(r * (1.05f + (0.8f + 3.2f * wI + 1.8f * wX) * 1.25f) * 1.45f, r * (1f + (1f + 2.2f * wI + 1.8f * wX)) * 1.5f) + 0.5f;
+        }
+
+        // one point of the column chain as an element: radius, density and the shares of the noise domains
+        void ColumnElem(Volume v, Pt p, Plume ow, bool virt, out float r, out float dens, out float sq, out float lw, out float jw, out float yw, out float eb, out float cs)
+        {
+            cs = 0f;
+            if (v.jet)
+            {
+                // jet points: fixed shape (no swelling), density directly
+                r = p.r0; dens = p.dens0; sq = 1f; lw = p.lumpW; jw = p.jetW; yw = 1f; eb = 0f;
+                return;
+            }
+            r = Radius(p, v.growth);
+            float ls = LateSpread(p.age);
+            float lf = p.age / p.life;
+            // the head (carried along at the jet end) has 40 %; once it stays behind it fills up within half a second (it
+            // used to jump to 100 % within two frames: the column head flickered at every new point)
+            float fade = Mathf.Lerp(0.4f, 1f, Mathf.SmoothStep(0f, 1f, p.age / 0.5f)) * (1f - Mathf.SmoothStep(0f, 1f, (lf - 0.55f) / 0.45f));
+            // late spreading thins the smoke (the trail turns translucent before it disappears)
+            dens = p.dens0 * fade * Mathf.Pow(p.r0 * ls / r, 0.6f) / Mathf.Pow(ls, 1.6f);
+            dens *= Mathf.Pow(p.wide, 0.6f);                             // a wide column foot stays as dense as the ground cloud
+            dens *= 1f + 0.6f * Mathf.Exp(-p.age / 2f);                 // young smoke denser: seamless with the dense jet
+            if (ow != null && ow.flameI > 0f) dens *= 1f - 0.5f * ow.flameI * Mathf.Exp(-p.age / 0.6f);   // blazing jet on the ground: the smoke only forms behind it
+            sq = p.squash;
+            lw = 1f;
+            jw = virt ? 0.25f * Mathf.Exp(-p.age / 0.6f) : 0f;          // column head: still some jet pattern
+            yw = Mathf.Exp(-p.age / 4f);                                // young smoke: medium-sized eddies
+            eb = 0.2f * Mathf.SmoothStep(0f, 1f, Mathf.Max((p.age - 120f) / 900f, (lf - 0.5f) / 0.5f));  // old smoke frays only slightly (stays connected)
+            // style of the ground cloud (displacement instead of added bulges: large connected billows, no shreds);
+            // fades in during the first second - the transition at the nozzle stays as before
+            cs = Cfg.columnCloudStyle * Mathf.SmoothStep(0f, 1f, p.age / 1.2f);
+        }
+
         void SetBox(Volume v, Vector3 mn, Vector3 mx)
         {
             v.boxC = (mn + mx) * 0.5f;
@@ -2229,7 +2376,7 @@ namespace PlumeFX
         void AddP(Vector3 pos, float r, float d, float sq, float lw, float jw, float yw, float eb, bool link, int cut, float cs = 0f)
         {
             if (eN >= Volume.MAXP) return;
-            eP[eN] = pos; eR[eN] = r; eD[eN] = d; eSq[eN] = sq; eLw[eN] = lw; eJw[eN] = jw; eYw[eN] = yw; eEb[eN] = eb; eLink[eN] = link; eCut[eN] = cut; eCs[eN] = cs;
+            eP[eN] = pos; eR[eN] = r; eD[eN] = d; eSq[eN] = sq; eLw[eN] = lw; eJw[eN] = jw; eYw[eN] = yw; eEb[eN] = eb; eLink[eN] = link; eLinkW[eN] = 1f; eCut[eN] = cut; eCs[eN] = cs;
             eN++;
         }
 
@@ -2275,42 +2422,41 @@ namespace PlumeFX
             bool virt = v.host && ow != null && ow.column == v && ow.jetActive && v.pts.Count > 0 && ow.nVirt > 0;
             int nReal = Mathf.Min(v.pts.Count, Volume.MAXP);
             // 1. chain of the column (with its own near field: its fixed points)
+            float r, dens, sq, lw, jw, yw, eb, cs;
             for (int i = 0; i < nReal; i++)
             {
                 Pt p = v.pts[i];
                 bool link = i < nReal - 1 || virt;
-                float r, dens, sq, lw, jw, yw, eb, cs = 0f;
-                if (v.jet)
-                {
-                    // jet points: fixed shape (no swelling), density directly
-                    r = p.r0; dens = p.dens0; sq = 1f; lw = p.lumpW; jw = p.jetW; yw = 1f; eb = 0f;
-                }
-                else
-                {
-                    r = Radius(p, v.growth);
-                    float ls = LateSpread(p.age);
-                    float lf = p.age / p.life;
-                    float fade = Mathf.Clamp01((p.age + 0.02f) / p.fadeIn) * (1f - Mathf.SmoothStep(0f, 1f, (lf - 0.55f) / 0.45f));
-                    // late spreading thins the smoke (the trail turns translucent before it disappears)
-                    dens = p.dens0 * fade * Mathf.Pow(p.r0 * ls / r, 0.6f) / Mathf.Pow(ls, 1.6f);
-                    dens *= Mathf.Pow(p.wide, 0.6f);                             // a wide column foot stays as dense as the ground cloud
-                    dens *= 1f + 0.6f * Mathf.Exp(-p.age / 2f);                 // young smoke denser: seamless with the dense jet
-                    if (ow != null && ow.flameI > 0f) dens *= 1f - 0.5f * ow.flameI * Mathf.Exp(-p.age / 0.6f);   // blazing jet on the ground: the smoke only forms behind it
-                    sq = p.squash;
-                    lw = 1f;
-                    jw = virt ? 0.25f * Mathf.Exp(-p.age / 0.6f) : 0f;          // column head: still some jet pattern
-                    yw = Mathf.Exp(-p.age / 4f);                                // young smoke: medium-sized eddies
-                    eb = 0.2f * Mathf.SmoothStep(0f, 1f, Mathf.Max((p.age - 120f) / 900f, (lf - 0.5f) / 0.5f));  // old smoke frays only slightly (stays connected)
-                    // style of the ground cloud (displacement instead of added bulges: large connected billows, no shreds);
-                    // fades in during the first second - the transition at the nozzle stays as before
-                    cs = Cfg.columnCloudStyle * Mathf.SmoothStep(0f, 1f, p.age / 1.2f);
-                }
+                ColumnElem(v, p, ow, virt, out r, out dens, out sq, out lw, out jw, out yw, out eb, out cs);
                 rSum += r; rMinV = Mathf.Min(rMinV, r); nStat++;
                 densMax = Mathf.Max(densMax, dens);
                 AddP(p.pos, r, dens, sq, lw, jw, yw, eb, link, -1, cs);
             }
             int fadeIn = (v.fadeStart && nReal >= 2) ? 0 : -1;
             int fadeOut = (v.fadeEnd && !virt && nReal >= 2) ? nReal - 2 : -1;
+            // light context: the smoke of the next section beyond the shared segment (and its jet, while it draws the near
+            // field). The ray march does not draw it here (the crossfade is zero beyond the shared segment and the rays stop
+            // there), but the light of this section sees it: otherwise the end of the section is lit through from above -
+            // right after each new section the firelight of the flames showed as a bright band travelling down the column
+            Volume nx = v.nextSec;
+            if (fadeOut >= 0 && nx != null && !nx.dead && nx.pts.Count > 2 && eN < Volume.MAXP - 8)
+            {
+                bool virtN = nx.host && ow != null && ow.column == nx && ow.jetActive && ow.nVirt > 0;
+                int nMore = Mathf.Min(nx.pts.Count - 2, 2);
+                eLink[eN - 1] = true;
+                for (int k = 0; k < nMore; k++)
+                {
+                    Pt p = nx.pts[2 + k];
+                    ColumnElem(nx, p, ow, virtN, out r, out dens, out sq, out lw, out jw, out yw, out eb, out cs);
+                    AddP(p.pos, r, dens, sq, lw, jw, yw, eb, k < nMore - 1 || (virtN && nMore == nx.pts.Count - 2), -1, cs);
+                }
+                if (virtN && nMore == nx.pts.Count - 2)
+                    for (int j = 0; j < ow.nVirt; j++)
+                    {
+                        Pt q = ow.vPts[j];
+                        AddP(q.pos, q.r0, q.dens0, 1f, q.lumpW, q.jetW, 1f, 0f, j < ow.nVirt - 1, -1);
+                    }
+            }
             // 2. near field at the column head (virtual points up to the nozzle or the confluence)
             if (virt)
             {
@@ -2339,9 +2485,15 @@ namespace PlumeFX
                 int avail = Volume.MAXP - eN - reserve;
                 float ebC = 0.12f * Mathf.SmoothStep(0f, 1f, (g.age / g.life - 0.4f) / 0.6f);
                 lobeSel.Clear();
-                foreach (Lobe L in g.lobes) if (!L.dead && L.dens >= 0.002f) lobeSel.Add(L);
+                // (merging parcels deep inside their target change nothing visible: not drawn - unless a bridge of the stream
+                // still ends at them, it would vanish with them)
+                foreach (Lobe L in g.lobes) L.linkedFrom = false;
+                foreach (Lobe L in g.lobes) if (L.linkTo != null && L.linkW > 0.02f) L.linkTo.linkedFrom = true;
+                foreach (Lobe L in g.lobes)
+                    if (!L.dead && L.dens >= 0.002f && (L.into == null || L.prot > -0.5f * L.r || L.linkW > 0.02f || L.linkedFrom)) lobeSel.Add(L);
                 if (lobeSel.Count > avail)
                 {
+                    g.stDropped += lobeSel.Count - avail;
                     // only in an emergency (very many boosters): thin out the streams (every k-th by order, the ends always)
                     for (int s = 0; s < stCnt.Length; s++) { stCnt[s] = 0; stMin[s] = int.MaxValue; stMax[s] = int.MinValue; }
                     foreach (Lobe L in lobeSel)
@@ -2364,28 +2516,41 @@ namespace PlumeFX
                     lobeSel.Sort(delegate (Lobe x, Lobe y) { return LobePrio(y).CompareTo(LobePrio(x)); });
                     lobeSel.RemoveRange(Mathf.Max(avail, 0), lobeSel.Count - Mathf.Max(avail, 0));
                 }
-                // streams along their path (distance from the emission point): one continuous flat band from the exit to the head
+                // streams in the order of emission: each parcel is bridged to the one emitted after it (one connected band from the
+                // exit to the head). Sorted along the path, as before, the partners changed nearly every frame (the parcels have
+                // different speeds and overtake each other) and the bridges jumped. A parcel that has just left the stream stays
+                // in it until its bridge has faded
                 lobeSel.Sort(delegate (Lobe x, Lobe y)
                 {
-                    int kx = x.Streaming ? x.stream : 1000, ky = y.Streaming ? y.stream : 1000;
+                    int kx = (x.Streaming || x.linkW > 0.02f || x.linkedFrom) ? x.stream : 1000, ky = (y.Streaming || y.linkW > 0.02f || y.linkedFrom) ? y.stream : 1000;
                     if (kx != ky) return kx.CompareTo(ky);
-                    if (kx == 1000) return x.seq.CompareTo(y.seq);
-                    return (x.pos - x.origin).sqrMagnitude.CompareTo((y.pos - y.origin).sqrMagnitude);
+                    return x.seq.CompareTo(y.seq);
                 });
                 g.anyYoung = false;
                 for (int k = 0; k < lobeSel.Count; k++)
                 {
                     Lobe L = lobeSel[k];
                     bool link = false;
-                    if (L.Streaming && k + 1 < lobeSel.Count)
+                    if ((L.Streaming || L.linkW > 0.02f) && k + 1 < lobeSel.Count)
                     {
                         Lobe N = lobeSel[k + 1];
-                        link = N.Streaming && N.stream == L.stream && (N.pos - L.pos).magnitude < 1.3f * (N.r + L.r);   // only short bridges (disappear unobtrusively)
+                        float gapF = (N.pos - L.pos).magnitude / Mathf.Max(N.r + L.r, 0.1f);
+                        bool near = N.stream == L.stream && (N.Streaming || N.linkW > 0.02f || N.linkedFrom) && gapF < 1.3f;   // only short bridges
+                        // the bridge to the next parcel fades out over ~0.7 s when the two leave the stream, and thins as they
+                        // drift apart (it used to vanish in one frame: with parcels of 100 m a large piece of the cloud jumped);
+                        // a new one grows in quickly
+                        float target = (L.Streaming && N.Streaming) ? 1f - Mathf.SmoothStep(0f, 1f, (gapF - 1f) / 0.3f) : 0f;
+                        if (L.linkTo != N) L.linkW = 0f;
+                        L.linkW = near ? Mathf.MoveTowards(L.linkW, target, renderDt / (target > L.linkW ? 0.15f : 0.7f)) : 0f;
+                        L.linkTo = N;
+                        link = near && L.linkW > 0.02f;
                     }
+                    else { L.linkW = 0f; L.linkTo = null; }
                     // young parcels: finer knobs (the eddies only grow with the cloud) - shader: weight in the young channel
                     float yC = Mathf.Exp(-L.age / 2.5f);
                     if (yC > 0.01f) g.anyYoung = true; else yC = 0f;
                     AddP(L.pos, L.r, L.dens, L.squash, 1f, 0f, yC, ebC, link, link ? -2 : -1);
+                    if (link) eLinkW[eN - 1] = L.linkW;
                     rSum += L.r; rMinV = Mathf.Min(rMinV, L.r); nStat++;
                     densMax = Mathf.Max(densMax, L.dens);
                     Vector3 dv = L.pos - g.centerL;
@@ -2444,11 +2609,16 @@ namespace PlumeFX
                 Vector3 ext = new Vector3(rad, rad, rad);
                 mn = Vector3.Min(mn, cc - ext); mx = Vector3.Max(mx, cc + ext);
             }
+            // the flames with the glowing smoke around them, as far as the shader draws them (1.45 x the flame length, the
+            // capsule radius of marchFrag): the box used to end at the flame tip - while a new section was still short, its
+            // box cut off the end of the flame and the glow for a few frames (a flat edge flickering in the transition)
             for (int f = 0; f < nf; f++)
             {
                 Flame fl = v.flames[f];
-                Vector3 fe = new Vector3(fl.r, fl.r, fl.r) * (1.6f + 4.2f * (ow != null ? ow.flameI : 0f));   // wider jet on the ground
-                mn = Vector3.Min(mn, Vector3.Min(fl.a, fl.b) - fe); mx = Vector3.Max(mx, Vector3.Max(fl.a, fl.b) + fe);
+                float fr = FlameReach(fl.r, ow != null ? ow.flameI : 0f, ow != null ? ow.flameX : 0f);
+                Vector3 fe = new Vector3(fr, fr, fr);
+                Vector3 fb = fl.a + (fl.b - fl.a) * HeatU;
+                mn = Vector3.Min(mn, Vector3.Min(fl.a, fb) - fe); mx = Vector3.Max(mx, Vector3.Max(fl.a, fb) + fe);
             }
             SetBox(v, mn, mx);
             Vector3 c = v.boxC;
@@ -2459,7 +2629,7 @@ namespace PlumeFX
                     Vector3 q = eP[i] - c;
                     bufP[i] = new Vector4(q.x, q.y, q.z, eR[i]);
                     bufB[i] = new Vector4(eD[i], eSq[i], eLw[i], eJw[i]);
-                    bufC[i] = new Vector4(eYw[i], eEb[i], eLink[i] ? 1f : 0f, eCut[i]);
+                    bufC[i] = new Vector4(eYw[i], eEb[i], eLink[i] ? Mathf.Max(eLinkW[i], 0.02f) : 0f, eCut[i]);
                     bufE[i] = new Vector4(eCs[i], 0f, 0f, 0f);
                     if (bufD[i].w > 0f) { bufD[i].x -= c.x; bufD[i].y -= c.y; bufD[i].z -= c.z; }
                 }
@@ -2479,6 +2649,13 @@ namespace PlumeFX
                 v.cloud.extV = cHc >= v.cloud.extV ? cHc : Mathf.Lerp(v.cloud.extV, cHc, 0.02f);
                 cRh = v.cloud.extH; cHc = v.cloud.extV;
             }
+            if (DumpHost && v.host)
+            {
+                DumpHost = false;
+                string ds = "PLUMEFX_ELEMS vol=" + v.id + " n=" + eN + " fin=" + fadeIn + " fout=" + fadeOut;
+                for (int i = 0; i < eN; i++) ds += "\n  " + i + " pos=" + (eP[i] - v.jetOriginL).magnitude.ToString("F1") + " r=" + eR[i].ToString("F1") + " d=" + eD[i].ToString("F3") + " sq=" + eSq[i].ToString("F2") + " link=" + eLink[i] + " cut=" + eCut[i] + " cs=" + eCs[i].ToString("F2") + " hull=" + bufD[i].w.ToString("F1");
+                Debug.Log(ds);
+            }
             long tc = Now();
             SetCommon(v, sunL, rRefV, rMinV, eN, nf, fadeIn, fadeOut, lightCount);
             long tk = Now();
@@ -2488,6 +2665,16 @@ namespace PlumeFX
             pBake += te - tk;
             pBuild -= te - tc;   // build = assembling only
             return true;
+        }
+
+        // crossfade segment i -> i+1 for the ray march and the shadow (box space; w: on / radius of the column there)
+        void SetSecFade(Props b, int idA, int idB, int i, bool clip)
+        {
+            if (i < 0 || i + 1 >= eN) { b.MarchVector(idA, Vector4.zero); b.MarchVector(idB, Vector4.zero); return; }
+            Vector4 pa = bufP[i], pb = bufP[i + 1];
+            // clip: the rays stop at the end of the shared segment
+            b.MarchVector(idA, new Vector4(pa.x, pa.y, pa.z, clip ? 2f : 1f));
+            b.MarchVector(idB, new Vector4(pb.x, pb.y, pb.z, Mathf.Max(eR[i], eR[i + 1]) * Mathf.Max(1f, Mathf.Max(eSq[i], eSq[i + 1]))));
         }
 
         // light, noise and box into the material block (everything relative to the box centre, axes of the celestial body)
@@ -2540,8 +2727,14 @@ namespace PlumeFX
             b.BakeFloat(Pid._ColStyle, colStyle);
             b.BakeFloat(Pid._Count, nPts);
             b.BakeFloat(Pid._LightCount, lightCount);
-            b.BakeFloat(Pid._FadeInSeg, fadeIn);
-            b.BakeFloat(Pid._FadeOutSeg, fadeOut);
+            // the crossfade with the neighbouring sections only when drawing (secFade in the shader): the grids keep the shared
+            // segment at full density, so the light of each section sees it (no lit-through end, no bright ring)
+            b.BakeFloat(Pid._FadeInSeg, -1f);
+            b.BakeFloat(Pid._FadeOutSeg, -1f);
+            // the rays only stop at the end of a section's last shared segment (where its light context begins): at the start
+            // of the next section the flame reaches back over it
+            SetSecFade(b, Pid._SecFadeInA, Pid._SecFadeInB, fadeIn, false);
+            SetSecFade(b, Pid._SecFadeOutA, Pid._SecFadeOutB, fadeOut, true);
             b.BakeFloat(Pid._ShadowSteps, v.cloud != null ? Mathf.Min(Cfg.shadowSteps, 3) : Cfg.shadowSteps);   // large ground cloud: one step less
             b.BakeArray(Pid._Glow, bufG);
             b.BakeArray(Pid._GlowB, bufG2);
@@ -2577,7 +2770,7 @@ namespace PlumeFX
                 b.SetVector(Pid._JetPhase, ow.jetPhase);
                 b.SetFloat(Pid._JetScale, ow.jetScale);
                 b.MarchVector(Pid._FlPhase, ow.flamePhase);
-                b.MarchVector(Pid._FlScale, new Vector4(ow.flameScaleR, ow.flameScaleA, ow.flameI, 0f));
+                b.MarchVector(Pid._FlScale, new Vector4(ow.flameScaleR, ow.flameScaleA, ow.flameI, ow.flameX));
             }
             else { b.SetVector(Pid._JetOrigin, Vector3.zero); b.SetVector(Pid._JetPhase, Vector3.zero); b.SetFloat(Pid._JetScale, 0.1f); }
             b.SetFloat(Pid._ShadowLen, Mathf.Max(rRef * 0.35f, 0.2f));

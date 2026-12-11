@@ -31,7 +31,8 @@ Unity in batch mode with the GPU (not `-nographics`). Output goes to `Preview/`:
 sheets `sheet_a.png` (0.5-5 s) and `sheet_b.png` (8-20 s), and `<view>.mp4`. `PLUMEFX_PREVIEW_DONE` in `preview.log`
 reports the CPU time per frame.
 
-Views: `side`, `chase` (like KSP's chase camera), `top`, `below`, `near` and `nozzle` (the jet close up), `padclose`,
+Views: `side`, `chase` (like KSP's chase camera), `top`, `below`, `near` and `nozzle` (the jet close up), `high` (from the
+side onto the rocket in flight: flame, jet and column head), `padclose`,
 `spectator` (130 m from the pad), `front` (300 m in front of the pad, across the trenches), `behind`, `behindhigh`,
 `launch`, `wide` (450 m, the whole ground cloud), `trench` (onto a trench exit), `shadow` (straight down), `far`
 (7 km, the whole trail), `orbit` (85 km up).
@@ -53,6 +54,11 @@ Environment variables for the scene:
 | `PFX_TEMPORAL=0`, `PFX_TSTEP`, `PFX_TAIR`, `PFX_TWEIGHT` | Temporal accumulation off; step factors in the smoke and through air, share of each new frame. Stills reset the history and average 12 frames. |
 | `PFX_LOBES=10,30`, `PFX_CLOUDLOG=1` | Log the ground cloud parcels at these times, or cloud statistics every second. |
 | `PFX_GPUWIN` | GPU timing window in s (log lines `PLUMEFX_GPU`). |
+| `PFX_SPREAD` | Distance of the four boosters from the axis in m (default 1.95). |
+| `PFX_FPS` | Simulation and video frame rate (default 30; the game runs at 60-140). |
+| `PFX_FLICKER`, `PFX_GLOW` | Override the settings `flicker` and `glow`. |
+| `PFX_GAPS=n`, `PFX_NOHOLD=1` | Every n-th frame of the first 3 s without emission (thrust gaps); without holding the plume through them. |
+| `PFX_PTLOG=1`, `PFX_VOLLOG=1`, `PFX_SECLOG=1`, `PFX_ELEMLOG=1`, `PFX_GRIDDUMP=1` | Debugging logs: new column points, the ground cloud volume per frame, the column sections at the stills, the elements of the host volume, grid A along the column head (GPU readback). |
 
 `framediff.py <view> [from] [to]` measures the frame-to-frame change of a rendered video, which finds jumps and
 popping (spikes above 3x the median). `sheet.py [times] [views]` builds a contact sheet from the stills.
@@ -87,7 +93,8 @@ cost into bake, ray march + composite, shadow and rebuild CPU; the log line list
 ray march: 6 steps per pixel as colour (red: steps/256, green: lit samples/64), 7 no march at all, 8 without the
 erosion noise, 9 without the light grid, 10 grid A only, 11 lean (green) or heavy (red) pass, 12 the loop without
 density, 13 the set-up only, 14 without jumping over empty blocks, 15 temporal resolve (red: this frame only, green:
-history), 16 lean pass only, 17 heavy pass only, 18 heavy pass without the jet grid, 19 heavy pass without the flame.
+history), 16 lean pass only, 17 heavy pass only, 18 heavy pass without the jet grid, 19 heavy pass without the flame,
+20 without the crossfade between the column sections, 22 every ray in the lean pass.
 `-skipKernels <mask>` leaves out bake kernels when measuring (1 Bake, 2 Light, 4 Coarse, 8 BakeJet).
 The viewer shows the smoke without KSP's post-processing (TUFX), atmosphere (Scatterer) and lighting (Deferred), so
 the final colours and brightness still need a look in the game.
