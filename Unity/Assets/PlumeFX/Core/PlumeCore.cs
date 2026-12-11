@@ -22,7 +22,7 @@ namespace PlumeFX
     internal static partial class Cfg
     {
         public static bool enabled = true;
-        public static bool debugLog = true;
+        public static bool debugLog = false;
         public static float densityCutoff = 0.004f;
         public static float maxDistance = 600000f;       // m: volumes farther away are not drawn (the column is visible from orbit)
         public static int steps = 64;
@@ -61,7 +61,8 @@ namespace PlumeFX
         public static float srbStrength = 1f, keroloxStrength = 0f, methaloxStrength = 0f, hydrogenStrength = 0f;
         public static float windSpeed = 3f, windMin = 0.2f, windMax = 1.4f;
 
-        public static void Log(string s) { if (debugLog) Debug.Log("[PlumeFX] " + s); }
+        public static void Log(string s) { if (debugLog) Debug.Log("[PlumeFX] " + s); }    // diagnostics: only with debugLog
+        public static void Info(string s) { Debug.Log("[PlumeFX] " + s); }                   // a few lines always (start, errors)
     }
 
     // Quality levels (the game's settings menu / PluginData/PlumeFX.cfg): 1 lightest .. 4 finest. Level 3 uses the

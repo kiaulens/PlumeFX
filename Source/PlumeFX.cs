@@ -22,6 +22,7 @@ namespace PlumeFX
         public static bool stockSurfaceFX = false;
 
         static string UserFile { get { return Path.Combine(KSPUtil.ApplicationRootPath, "GameData/PlumeFX/PluginData/PlumeFX.cfg"); } }
+        static bool userDebugLog;
 
         public static void SaveUser()
         {
@@ -31,9 +32,10 @@ namespace PlumeFX
                 ConfigNode root = new ConfigNode();
                 ConfigNode u = root.AddNode("PLUMEFX_USER");
                 u.AddValue("quality", quality);
+                if (userDebugLog) u.AddValue("debugLog", true);   // (kept: set by hand for tracking down problems)
                 root.Save(UserFile, "PlumeFX - the player's settings from the game's settings menu (quality level 1-4)");
             }
-            catch (Exception e) { Log("could not save " + UserFile + ": " + e.Message); }
+            catch (Exception e) { Info("could not save " + UserFile + ": " + e.Message); }
         }
 
         public static void Load()
@@ -93,6 +95,8 @@ namespace PlumeFX
             {
                 ConfigNode u = user.HasNode("PLUMEFX_USER") ? user.GetNode("PLUMEFX_USER") : user;
                 u.TryGetValue("quality", ref quality);
+                // diagnostics without touching Settings.cfg (a changed .cfg rebuilds ModuleManager's cache)
+                if (u.TryGetValue("debugLog", ref userDebugLog) && userDebugLog) debugLog = true;
             }
             quality = Mathf.Clamp(quality, Quality.Min, Quality.Max);
             Quality.Apply();
@@ -177,7 +181,7 @@ namespace PlumeFX
                 sys.Prewarm();   // compile the shaders now, not at ignition
             }
             lastUT = Planetarium.GetUniversalTime();
-            Cfg.Log("loaded, enabled=" + Cfg.enabled + " shader=" + (smokeShader != null ? smokeShader.name + (smokeShader.isSupported ? " (ok)" : " (NOT supported)") : "MISSING")
+            Cfg.Info("loaded, enabled=" + Cfg.enabled + " shader=" + (smokeShader != null ? smokeShader.name + (smokeShader.isSupported ? " (ok)" : " (NOT supported)") : "MISSING")
                     + " composite=" + (compositeShader != null ? (compositeShader.isSupported ? "ok" : "NOT supported") : "MISSING")
                     + " voxel=" + (voxelShader != null ? (SystemInfo.supportsComputeShaders ? "ok" : "no compute support") : "MISSING") + " quality=" + Cfg.quality + " (resolution " + Quality.resolution.ToString("0.##") + ", steps " + Quality.steps + ") temporal=" + Cfg.temporal);
         }
@@ -391,7 +395,7 @@ namespace PlumeFX
                         }
                     }
                 }
-                catch (Exception ex) { Cfg.Log("Nozzle geometry " + m.part.partInfo.name + ": " + ex.Message); }
+                catch (Exception ex) { Cfg.Info("Nozzle geometry " + m.part.partInfo.name + ": " + ex.Message); }
             }
             if (d <= 0f)
             {

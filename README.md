@@ -2,6 +2,14 @@
 
 Volumetric rocket smoke for Kerbal Space Program 1.12.
 
+## Installation
+
+1. Install [ModuleManager](https://github.com/sarbian/ModuleManager).
+2. Optional: [Harmony 2](https://github.com/KSPModdingLibs/HarmonyKSP) (CKAN: Harmony2) for the quality setting in the
+   game's settings menu. Without it PlumeFX works the same, and the quality level is set in a file (see Quality levels).
+3. Download `PlumeFX-x.y.z.zip` from the [releases](https://github.com/kiaulens/PlumeFX/releases).
+4. Copy the `GameData/PlumeFX` folder into the `GameData` folder of your KSP installation (replace an older version).
+
 ![PlumeFX: launch with ground cloud from the flame trenches](docs/plumefx.gif)
 
 PlumeFX replaces the particle smoke of solid rocket boosters with ray-marched volumetric smoke: a glowing exhaust
@@ -13,13 +21,13 @@ such as the Space Shuttle's.
 
 *Click the image to watch a full launch on YouTube.*
 
-## Installation
+## Screenshots
 
-1. Install [ModuleManager](https://github.com/sarbian/ModuleManager).
-2. Optional: [Harmony 2](https://github.com/KSPModdingLibs/HarmonyKSP) (CKAN: Harmony2) for the quality setting in the
-   game's settings menu. Without it PlumeFX works the same, and the quality level is set in a file (see Settings).
-3. Download `PlumeFX-x.y.z.zip` from the [releases](https://github.com/kiaulens/PlumeFX/releases).
-4. Copy the `GameData/PlumeFX` folder into the `GameData` folder of your KSP installation.
+| | |
+|---|---|
+| ![Liftoff](docs/shot-liftoff-close.jpg)<br>*Liftoff: the glowing exhaust lights the ground cloud* | ![Liftoff from behind the pad](docs/shot-liftoff-wide.jpg)<br>*Smoke out of the flame trenches* |
+| ![8 km](docs/shot-8km.jpg)<br>*8 km* | ![25 km](docs/shot-25km.jpg)<br>*25 km: in thin air the exhaust fans out wide* |
+| ![The trail over the coast](docs/shot-trail-far.jpg)<br>*The trail over the coast* | ![The trail from above](docs/shot-trail-above.jpg)<br>*The trail from above* |
 
 ## Scope and compatibility
 
@@ -43,7 +51,8 @@ such as the Space Shuttle's.
   minutes because the wind turns with altitude.
 - A slow rocket leaves more smoke per metre, so the column is thick at liftoff. Shortly after liftoff its foot swells
   wide and fills the space between the banks of the ground cloud.
-- In thin air the smoke fades out softly; above about 30 km on Kerbin only the flame is left.
+- In thin air the exhaust fans out wide and turns translucent, and the smoke fades out softly; above about 30 km on
+  Kerbin only the glowing exhaust is left.
 - The trail stays up to 25 minutes of game time, spreads, thins out and frays, and you can still see it as a line
   from orbit.
 
@@ -68,27 +77,33 @@ such as the Space Shuttle's.
 - Column, jets and ground cloud that overlap are drawn as one volume, so there are no sorting errors between them.
 - Each volume's coarse smoke and its light are baked into 3D grids on the GPU (compute shader) whenever it changes; the
   ray march samples them and adds the fine structure from noise per sample. Only the narrow jet at the nozzle and the
-  flame are still computed from their shapes. The smoke is drawn at half resolution and upsampled along the depth of
-  the scene, so it stays in front of and behind the rocket, the tower and the terrain where it should.
+  flame are still computed from their shapes. The smoke is drawn at reduced resolution (set by the quality level),
+  refined over several frames and upsampled along the depth of the scene, so it stays in front of and behind the
+  rocket, the tower and the terrain where it should.
 
-## Settings
+## Quality levels
 
-**Quality level**: in the game's settings menu (Esc -> Settings -> PlumeFX, needs Harmony) a slider with four levels.
-It applies at once and is kept per PC in `GameData/PlumeFX/PluginData/PlumeFX.cfg` (`quality = 1..4`; without Harmony
-set it there or in `Settings.cfg`):
+![The PlumeFX section in the game's settings window](docs/settings-menu.png)
 
-| Level | | Measured cost* |
-|-------|---|----------------|
-| 1 Potato PC | a third of the resolution, coarser grids, fewer samples, no smoke shadows | about 4-5 % |
-| 2 Frugal | a third of the resolution, smaller grids, a little fewer samples | about 6-7 % |
-| 3 Default (recommended) | the values of `Settings.cfg` as they are | about 8-9 % |
-| 4 NASA PC | full resolution, finer grids, more samples | about 10-14 % |
+In flight press **Esc**, choose **Settings** and scroll down to **PlumeFX**. Set the **Smoke quality** slider and click
+**Apply** or **Accept**: the smoke changes at once, and the level is kept on this PC for all saves. This needs
+[Harmony 2](https://github.com/KSPModdingLibs/HarmonyKSP); without it set `quality = 1` to `4` in
+`GameData/PlumeFX/Settings.cfg`.
+
+| Level | What it is for | Costs up to about* |
+|-------|----------------|--------------------|
+| 1 Potato PC | Your launch stutters already: smoke that won't make it worse | 5 % fps |
+| 2 Frugal | A little plainer than the default, hardly any fps lost | 7 % fps |
+| 3 Default (recommended) | A normal PC, and it should look good | 10 % fps |
+| 4 NASA PC | Your launch doesn't stutter at all: the best looks | 15 % fps |
 
 \* Fps lost in KSP at 2560x1440 on an RTX 5090 (stock Learstar A1: liftoff, climb, wide view of the launch) against
 the same flight without PlumeFX. On a slower graphics card the smoke costs a larger share; on a PC limited by the
 main thread (many mods, many planets) much less of it shows.
 
-All other settings are in `GameData/PlumeFX/Settings.cfg` and are read when the game starts. Each one is commented.
+## Settings
+
+All settings are in `GameData/PlumeFX/Settings.cfg` and are read when the game starts. Each one is commented.
 The ones you are most likely to change:
 
 | Setting | Default | Meaning |
@@ -106,7 +121,7 @@ The ones you are most likely to change:
 | `steps`, `shadowSteps` | `64`, `4` | Ray-marching quality. |
 | `maxVolumes`, `maxDistance` | `0`, `600000` | Limits on smoke sections (`0` = unlimited) and draw distance in m. |
 | `srbStrength`, `keroloxStrength`, `methaloxStrength`, `hydrogenStrength` | `1`, `0`, `0`, `0` | Smoke per propellant type. Only solid fuel is tuned; the others are experimental. |
-| `debugLog` | `true` | Messages tagged `[PlumeFX]` in `KSP.log`. |
+| `debugLog` | `false` | More messages tagged `[PlumeFX]` in `KSP.log` (a status line every second, engines, plumes), for tracking down problems. A few lines (start, errors) are always written. |
 
 ## Performance
 
@@ -118,7 +133,7 @@ against 187 fps. The main thread spends about 0.2-0.3 ms per frame on the smoke 
 sections (the x5 booster dropping four boosters while they burn: up to 400) 0.7 ms while they burn and 0.25 ms after.
 Trail sections are recomputed only when their change would show on the screen (and drawn drifting with the wind in
 between), the baking is limited per frame, and smoke behind the planet's horizon is not drawn. If your frame rate
-drops, choose a lower quality level (see Settings).
+drops, choose a lower quality level (see Quality levels).
 
 ## Building
 

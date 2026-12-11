@@ -20,7 +20,7 @@ namespace PlumeFX
             Harmony h = new Harmony("PlumeFX.SettingsUI");
             h.Patch(AccessTools.Method(typeof(GameplaySettingsScreen), "DrawMiniSettings"), null, new HarmonyMethod(typeof(SettingsUI), "DrawPostfix"));
             h.Patch(AccessTools.Method(typeof(GameplaySettingsScreen), "ApplySettings"), null, new HarmonyMethod(typeof(SettingsUI), "ApplyPostfix"));
-            Cfg.Log("settings menu entry installed");
+            Cfg.Info("settings menu entry installed");
         }
 
         // the level's name, what it is for and what it costs (the game's language, Localization/PlumeFX.cfg)
@@ -56,7 +56,7 @@ namespace PlumeFX
             Cfg.quality = pending;
             Quality.Apply();
             Cfg.SaveUser();
-            Cfg.Log("quality level " + Cfg.quality + " (resolution " + Quality.resolution.ToString("0.##") + ", steps " + Quality.steps + ")");
+            Cfg.Info("quality level " + Cfg.quality + " (resolution " + Quality.resolution.ToString("0.##") + ", steps " + Quality.steps + ")");
         }
     }
 
@@ -68,7 +68,7 @@ namespace PlumeFX
         {
             Cfg.Load();
             try { InstallUI(); }
-            catch (Exception e) { Cfg.Log("no entry in the settings menu (Harmony missing?): " + e.GetType().Name + " " + e.Message); }
+            catch (Exception e) { Cfg.Info("no entry in the settings menu (Harmony missing?): " + e.GetType().Name + " " + e.Message); }
         }
 
         // separate method: if Harmony is missing, only compiling this one fails (caught above)
