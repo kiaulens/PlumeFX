@@ -40,7 +40,9 @@ namespace PlumeFX
             {
                 new DialogGUIBox(Localizer.Format("#PlumeFX_Settings"), -1f, 18f, null),
                 new DialogGUIHorizontalLayout(TextAnchor.MiddleLeft, new DialogGUILabel(Localizer.Format("#PlumeFX_Quality"), 150f), slider, new DialogGUIFlexibleSpace()),
-                new DialogGUIHorizontalLayout(TextAnchor.MiddleLeft, new DialogGUILabel(delegate { return LevelText(pending); }, 430f, 44f))
+                // (as wide as the window's content, -1: with a fixed width the longest texts ran out on the right at the
+                // game's UI scale; tall enough for three lines of description and the cost in every language)
+                new DialogGUIHorizontalLayout(TextAnchor.UpperLeft, new DialogGUILabel(delegate { return LevelText(pending); }, -1f, 66f))
             };
             DialogGUIBase[] res = new DialogGUIBase[__result.Length + add.Length];
             Array.Copy(__result, res, __result.Length);
