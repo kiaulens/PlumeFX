@@ -71,6 +71,11 @@
 - The exhaust right behind the nozzle more like the SLS boosters: the glowing sheath is a little wider than the nozzle,
   widens faster in the first metres, is denser and lumpier, and its colour is cream rather than saturated yellow; the
   plumes of several boosters merge into one bright mass sooner.
+- Fix: high up the exhaust turned into a dark brown cone. The expanded flame got wider and dimmer but kept its full
+  opacity, so it hid more light than it gave. Now it gets translucent as it expands, stays hotter (white-yellow) and
+  smooth along the whole fan, like the boosters' plumes in photos at 40-50 km.
+- Fix: at the boosters' burnout the flame ran up past the rocket for a moment. While the thrust came and went every
+  other frame, the rocket's speed was measured twice too high, and the held flame was carried ahead at that speed.
 
 ## 1.0.0 (2026-10-05)
 

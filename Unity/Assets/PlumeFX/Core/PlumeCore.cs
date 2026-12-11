@@ -219,7 +219,8 @@ namespace PlumeFX
         public PlumeInput lastIn;         // the last input: held through short gaps in the emission
         public Transform lastBt;
         public float lastEmitT;           // real time of the last emission
-        public float lastGameT;           // game time of the last emission
+        public double lastGameT;          // game time of the last emission
+        public double lastVelUT;          // game time of the last speed sample
         public int idleFrames;            // frames without emission so far
         public List<Vector3> lastNozL = new List<Vector3>(), lastTrenchL = new List<Vector3>();   // the last input, body-local
         public Vector3 lastEmitInL, lastDirInL;
@@ -314,6 +315,7 @@ namespace PlumeFX
         public static readonly int _FlB = Shader.PropertyToID("_FlB");
         public static readonly int _FlPhase = Shader.PropertyToID("_FlPhase");
         public static readonly int _FlScale = Shader.PropertyToID("_FlScale");
+        public static readonly int _FlOpacity = Shader.PropertyToID("_FlOpacity");
         public static readonly int _FlameN = Shader.PropertyToID("_FlameN");
         public static readonly int _Glow = Shader.PropertyToID("_Glow");
         public static readonly int _GlowB = Shader.PropertyToID("_GlowB");
@@ -376,6 +378,17 @@ namespace PlumeFX
         public GroundHitFn groundHit;
         public SurfaceRadiusFn surfaceRadius;
         public float bodyRadius = 600000f;
+        // game clock (KSP: universal time, it advances with the physics steps; the preview: its simulation time). Unset: Time.time
+        public double ut = double.NaN;
+        double NowUT() { return double.IsNaN(ut) ? Time.time : ut; }
+        // debugging (preview): where the plume's near field is anchored now (local), its measured speed
+        public bool PlumeState(string key, out Vector3 emitL, out float vRocket)
+        {
+            Plume pl; emitL = Vector3.zero; vRocket = 0f;
+            if (!plumes.TryGetValue(key, out pl)) return false;
+            emitL = pl.emitL; vRocket = pl.vRocket;
+            return true;
+        }
         Transform bodyT;
         Vector4[] bufP = new Vector4[Volume.MAXP], bufB = new Vector4[Volume.MAXP], bufC = new Vector4[Volume.MAXP], bufD = new Vector4[Volume.MAXP], bufE = new Vector4[Volume.MAXP];
         Vector4[] bufG = new Vector4[MaxGlows], bufG2 = new Vector4[MaxGlows], bufFA = new Vector4[Volume.MAXF], bufFB = new Vector4[Volume.MAXF];
@@ -1269,7 +1282,7 @@ namespace PlumeFX
             pl.lastIn = a;
             pl.lastBt = bt;
             pl.lastEmitT = Time.unscaledTime;
-            pl.lastGameT = Time.time;
+            pl.lastGameT = NowUT();
             pl.idleFrames = 0;
             // the nozzles relative to the celestial body: a held frame carries them along with the rocket (KSP moves the world
             // under the vessel, so the world positions of the last input are stale a frame later)
@@ -1337,15 +1350,20 @@ namespace PlumeFX
             pl.flowSpeed = Cfg.jetFlow * dMax;
             pl.flameSpeed = 30f * R;
             // speed of the nozzle (physics steps; frames without a new step do not count)
+            // (over the time since the last sample: at burnout the thrust comes and goes every other frame, and the distance
+            // of two frames divided by one frame's time made the rocket twice as fast - a held flame then ran ahead of it)
             if (dt > 0f)
             {
-                if (pl.hasLast)
+                double ut = NowUT();
+                if (pl.hasLast && ut > pl.lastVelUT)
                 {
-                    float vr = Mathf.Min((emitL - pl.lastEmitL).magnitude / dt, 3000f);
-                    pl.vRocket = pl.vValid ? Mathf.Lerp(pl.vRocket, vr, Mathf.Clamp01(dt / 0.4f)) : vr;   // first measurement taken directly (ignition in flight)
+                    float span = (float)(ut - pl.lastVelUT);
+                    float vr = Mathf.Min((emitL - pl.lastEmitL).magnitude / span, 3000f);
+                    pl.vRocket = pl.vValid ? Mathf.Lerp(pl.vRocket, vr, Mathf.Clamp01(span / 0.4f)) : vr;   // first measurement taken directly (ignition in flight)
                     pl.vValid = true;
                 }
                 pl.lastEmitL = emitL;
+                pl.lastVelUT = ut;
                 pl.hasLast = true;
             }
             pl.emitL = emitL;
@@ -1367,7 +1385,7 @@ namespace PlumeFX
             pl.flameX = Mathf.Max(expand - 1f, 0f);
             float flick = Flicker(lastRenderTime > 0f ? lastRenderTime : 0f, pl.noiseSeed.x + pl.noiseSeed.y);
             float bright = Cfg.fire * 0.5f * (0.35f + 0.65f * thr) * (1f + Cfg.fireBoost * boostI) * (0.65f + 0.35f * fI) * Mathf.Sqrt(flick)
-                           / (1f + 0.35f * Mathf.Max(expand - 1f, 0f));   // flame core (HDR), weaker higher up (and spread over the wider plume)
+                           / (1f + 0.15f * Mathf.Max(expand - 1f, 0f));   // flame core (HDR), weaker higher up (and spread over the wider, translucent plume)
             pl.fireFog = Cfg.fire * (0.4f + 0.6f * thr) * (1f + 0.5f * Cfg.fireBoost * boostI) * Mathf.Sqrt(flick);
             pl.flick = flick;
             pl.flameI = boostI;
@@ -1695,7 +1713,7 @@ namespace PlumeFX
         {
             PlumeInput a = pl.lastIn, h = new PlumeInput();
             Transform bt = pl.lastBt;
-            Vector3 mv = -pl.lastDirInL * (pl.vValid ? pl.vRocket * Mathf.Clamp(Time.time - pl.lastGameT, 0f, 0.3f) : 0f);
+            Vector3 mv = -pl.lastDirInL * (pl.vValid ? pl.vRocket * Mathf.Clamp((float)(NowUT() - pl.lastGameT), 0f, 0.6f) : 0f);
             h.type = a.type; h.dir = bt.TransformDirection(pl.lastDirInL); h.thr = a.thr; h.dEff = a.dEff; h.dMax = a.dMax; h.spread = a.spread;
             h.tTot = a.tTot; h.rho = a.rho; h.hGround = a.hGround;
             h.emitW = bt.TransformPoint(pl.lastEmitInL + mv);
@@ -2771,8 +2789,9 @@ namespace PlumeFX
                 b.SetFloat(Pid._JetScale, ow.jetScale);
                 b.MarchVector(Pid._FlPhase, ow.flamePhase);
                 b.MarchVector(Pid._FlScale, new Vector4(ow.flameScaleR, ow.flameScaleA, ow.flameI, ow.flameX));
+                b.MarchFloat(Pid._FlOpacity, 1f / (1f + 1.2f * ow.flameX));   // thin air: a translucent glowing plume, not a dark cone
             }
-            else { b.SetVector(Pid._JetOrigin, Vector3.zero); b.SetVector(Pid._JetPhase, Vector3.zero); b.SetFloat(Pid._JetScale, 0.1f); }
+            else { b.SetVector(Pid._JetOrigin, Vector3.zero); b.SetVector(Pid._JetPhase, Vector3.zero); b.SetFloat(Pid._JetScale, 0.1f); b.MarchFloat(Pid._FlOpacity, 1f); }
             b.SetFloat(Pid._ShadowLen, Mathf.Max(rRef * 0.35f, 0.2f));
             // the march: colours, flames, the jet region
             b.MarchVector(Pid._SunColor, sc);

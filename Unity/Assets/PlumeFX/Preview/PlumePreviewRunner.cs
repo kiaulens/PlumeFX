@@ -125,10 +125,25 @@ namespace PlumeFX
                 float thrust = scene.Move(t, dt);
                 // PFX_GAPS=n: in the first 3 s every n-th frame without emission (engines without thrust for a frame, as
                 // seen in the game with other engine mods): the plume must be held, not started again
-                if (gaps <= 0 || t > 3f || frame % gaps != 1) scene.Emit(sys, t, thrust, dt); else sys.BeginFrame();
+                sys.ut = t;
+                // PFX_GAPEND=s: in the last s seconds of the burn every other frame without emission (thrust coming and going
+                // at burnout, seen in game); the held near field must stay at the nozzles
+                float gapEnd = EnvFloat("PFX_GAPEND", 0f);
+                bool endGap = gapEnd > 0f && t > scene.burn - gapEnd && t < scene.burn && frame % 2 == 1;
+                if (!endGap && (gaps <= 0 || t > 3f || frame % gaps != 1)) scene.Emit(sys, t, thrust, dt); else sys.BeginFrame();
                 Vector3 pos = scene.pos;
                 swSim.Start();
                 sys.EndEmit();
+                if (gapEnd > 0f && t > scene.burn - gapEnd - 1f && t < scene.burn + 0.5f)
+                {
+                    Vector3 eL; float vr;
+                    if (sys.PlumeState("rocket/SRB", out eL, out vr))
+                    {
+                        Vector3 ps = Vector3.zero; foreach (Transform nz in scene.nozzles) ps += nz.position; ps /= scene.nozzles.Count;
+                        Vector3 trueL = scene.body.InverseTransformPoint(ps);
+                        Debug.Log("PLUMEFX_HOLD t=" + t.ToString("F3") + (endGap ? " gap" : " emit") + " v=" + vr.ToString("F0") + " vTrue=" + scene.vel.magnitude.ToString("F0") + " err=" + (eL - trueL).magnitude.ToString("F2"));
+                    }
+                }
                 sys.Simulate(dt, dt, windL);
                 swSim.Stop();
 

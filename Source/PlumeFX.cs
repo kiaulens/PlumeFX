@@ -214,6 +214,7 @@ namespace PlumeFX
             bool rails = TimeWarp.CurrentRate > 1f && TimeWarp.WarpMode == TimeWarp.Modes.HIGH;
             Transform bt = body.transform;
             Vector3 windL = bt.InverseTransformDirection(WindWorld(av));
+            sys.ut = ut;   // the game clock moves with the physics steps (like the vessel): held flames are carried with it
             sys.BeginFrame();
             // emit every frame (also without a new physics step, then with dt = 0), otherwise the plume counts as ended.
             // Also without an atmosphere: the flame stays visible (there is no smoke there).

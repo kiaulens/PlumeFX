@@ -161,6 +161,7 @@ namespace PlumeFX
         void Step()
         {
             float thrust = scene.Move(t, DT);
+            sys.ut = t;
             scene.Emit(sys, t, thrust, DT);
             sys.EndEmit();
             sys.Simulate(DT, DT, scene.windL);

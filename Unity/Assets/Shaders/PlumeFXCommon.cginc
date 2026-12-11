@@ -75,6 +75,8 @@ float4 _FlA[MAXF];     // xyz nozzle exit, w radius
 float4 _FlB[MAXF];     // xyz flame tip, w brightness
 float3 _FlPhase;       // flow of the flame streaks (noise space)
 float4 _FlScale;       // x across, y along (1/m), z flame intensity (ground), w expansion in thin air (0..3)
+float _FlOpacity;      // share of the flame's absorption: 1 on the ground; in thin air the expanded plume is translucent
+                       // (it kept its full opacity while it got wider and dimmer: high up a dark brown cone)
 
 // world -> box space (the box hangs on the celestial body: only rotation and translation, size = scale of the cube).
 // gW2O: world -> object of the volume (main pass: _PFXW2O from the plugin, shadow pass: the renderer's matrix)
@@ -528,15 +530,19 @@ void flameAt(float3 p, out float3 em, out float sig)
             nn = boilMix(PFX_NOISE(q + o0).r, PFX_NOISE(q + o1).r, b0, b1) * 0.65 + PFX_NOISE(q * 2.1 + 0.37).r * 0.35;
         }
         float c = 1.0 - rho / rf;
-        float f = smoothstep(0.0, 0.4, c + (nn - 0.5) * 0.7);   // full width from the nozzle exit on
+        // in thin air the expanded exhaust is smooth and glows evenly (the photos high up show a bright, smooth fan): the
+        // boiling cells fade out with the expansion (there they looked like dirt)
+        float cellK = 1.0 - 0.28 * saturate(_FlScale.w);
+        float f = smoothstep(0.0, 0.4, c + (nn - 0.5) * 0.7 * cellK);   // full width from the nozzle exit on
         // run-in of a few cm (not a share of the length); fades out over the second half and beyond the nominal tip
         float along = smoothstep(0.0, 0.08 * R * rsqrt(L2), u) * (1.0 - smoothstep(0.25 + 0.25 * nn + 0.2 * wI, 1.2, u));
         float k = f * along;
         if (k <= 0.0) continue;
         // white-hot at the nozzle, yellow, orange towards the end: the colour runs on into the glowing smoke of the column head
-        float temp = saturate((0.6 + 0.55 * c + (nn - 0.5) * 0.8) * (1.0 - (0.75 - 0.2 * wI) * u));
+        // (in thin air it stays hot along the whole fan: white-yellow instead of a dull orange-brown)
+        float temp = saturate((0.6 + 0.55 * c + (nn - 0.5) * 0.8 * cellK) * (1.0 - max(0.75 - 0.2 * wI - 0.15 * _FlScale.w, 0.25) * u));
         float s = k * 1.3 / rf;
-        sig += s;
+        sig += s * _FlOpacity;   // the emission stays (an optically thin flame shows all of it)
         em += fireColor(temp) * (s * _FlB[i].w * (0.15 + 0.85 * temp * temp));   // hot cells brighter than cool ones
     }
 }
