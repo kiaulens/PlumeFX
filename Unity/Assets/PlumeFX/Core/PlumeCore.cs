@@ -1359,9 +1359,11 @@ namespace PlumeFX
                 if (pl.hasLast && ut > pl.lastVelUT)
                 {
                     float span = (float)(ut - pl.lastVelUT);
+                    // (only a guard against jumps, e.g. a vessel switch: orbital speeds and beyond are real - capped at
+                    // 3000 m/s, a held flame fell behind a rocket at 3600 m/s)
                     Vector3 vv = (emitL - pl.lastEmitL) / span;
-                    if (vv.magnitude > 3000f) vv *= 3000f / vv.magnitude;
-                    float vr = vv.magnitude;
+                    if (vv.magnitude > 20000f) vv *= 20000f / vv.magnitude;
+                    float vr = Mathf.Min(vv.magnitude, 3000f);   // for the column: as before
                     pl.vRocket = pl.vValid ? Mathf.Lerp(pl.vRocket, vr, Mathf.Clamp01(span / 0.4f)) : vr;   // first measurement taken directly (ignition in flight)
                     // the velocity itself (held frames follow the flight path - along the axis they drifted sideways in
                     // a gravity turn, where the rocket points a little off its path)
